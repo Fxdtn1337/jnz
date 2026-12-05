@@ -24,10 +24,11 @@ public final class RustCompiler {
     private RustCompiler() {}
 
     public static List<Path> compile(List<Program> programs, Path work, String target, String zig, String rustc,
-                                     Set<Integer> directIds, String bridgeOwner, String registerMethod)
+                                     Set<Integer> directIds, String bridgeOwner, String registerMethod,
+                                     String runtimeOwner, String runtimeMethod)
             throws IOException, InterruptedException {
         if (programs.isEmpty()) return Collections.emptyList();
-        Path directory = emit(programs, work, directIds, bridgeOwner, registerMethod);
+        Path directory = emit(programs, work, directIds, bridgeOwner, registerMethod, runtimeOwner, runtimeMethod);
         String compiler = executable(rustc, "rustc");
         String version = run(directory, "rustc-version.log", "Rust compiler", compiler, "-vV");
         String host = null;
@@ -77,7 +78,8 @@ public final class RustCompiler {
 
     /** 可在未配置 rustc 的机器上生成完整可移交源码与认证程序数据。 */
     public static Path emit(List<Program> programs, Path work,
-                            Set<Integer> directIds, String bridgeOwner, String registerMethod)
+                            Set<Integer> directIds, String bridgeOwner, String registerMethod,
+                            String runtimeOwner, String runtimeMethod)
             throws IOException {
         if (programs.isEmpty()) throw new IOException("Rust module has no methods");
         Files.createDirectories(work);
@@ -89,7 +91,7 @@ public final class RustCompiler {
         copy("rust/control.rs", directory.resolve("control.rs"));
         copy("rust/bridge.zig", directory.resolve("bridge.zig"));
         SecureRandom random = new SecureRandom();
-        EncryptedPrograms data = new EncryptedPrograms(random);
+        EncryptedPrograms data = new EncryptedPrograms(random, runtimeOwner, runtimeMethod);
         Set<Integer> ids = new HashSet<>();
         for (Program p : programs) {
             if (!ids.add(p.id)) throw new IOException("Duplicate method ID " + p.id);

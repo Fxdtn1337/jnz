@@ -70,7 +70,8 @@ public final class Main {
         Frontend.Result result;
         try {
             result = Frontend.transform(entries, include, exclude, opt.strict,
-                    layout.bootstrapOwner(), layout.bootstrapMethod(), rejectJavaBridges);
+                    layout.bootstrapOwner(), layout.bootstrapMethod(), rejectJavaBridges,
+                    layout.literalOwner(), layout.literalBootstrap());
         } catch (Frontend.StrictFailure failure) {
             byte[] json = Report.render("strict-rejected", Collections.<Program>emptyList(), failure.skips,
                     Collections.<Integer>emptySet(), Collections.<Frontend.Initializer>emptyList(), pre,
@@ -165,7 +166,7 @@ public final class Main {
             Bundle.Group bridge = layout.group(groupId);
             if (emit) {
                 Path sources = RustCompiler.emit(group, work.resolve("group-" + groupId), direct,
-                        bridge.owner(), bridge.registerMethod());
+                        bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod());
                 log.accept("Rust 源码 " + sources);
                 continue;
             }
@@ -175,9 +176,9 @@ public final class Main {
                 Path directory = work.resolve(target).resolve("group-" + groupId);
                 List<Path> library = backend.equals("rust")
                         ? RustCompiler.compile(group, directory, target, zig, rustc, direct,
-                                bridge.owner(), bridge.registerMethod())
+                                bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod())
                         : NativeCompiler.compile(group, directory, target, zig, direct,
-                                bridge.owner(), bridge.registerMethod());
+                                bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod());
                 if (library.size() != 1) throw new IOException("模块产物数量异常 " + directory);
                 Bundle.addModule(entries, layout, target, groupId, library.get(0), chunk, opt.get("loader-codec", "auto"));
             }

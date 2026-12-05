@@ -137,9 +137,7 @@ final class Lowering implements Opcodes {
                 result[cursor++] = -1;
             } else {
                 result[cursor++] = links.size();
-                String name = linkagePrefix + links.size();
-                while (occupied.contains(name)) name += "$";
-                links.add(Linkage.classToken(name, handler.type, Linkage.JVM_OPERATION));
+                links.add(Linkage.classToken(handler.type));
             }
         }
         return result;

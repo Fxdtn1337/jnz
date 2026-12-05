@@ -25,9 +25,12 @@ final class EncryptedPrograms {
     private final byte[] encode = new byte[256];
     private final byte[] noncePrefix = new byte[8];
     private final SecureRandom random;
+    private final String runtimeOwner, runtimeMethod;
 
-    EncryptedPrograms(SecureRandom random) {
+    EncryptedPrograms(SecureRandom random, String runtimeOwner, String runtimeMethod) {
         this.random = random;
+        this.runtimeOwner = runtimeOwner;
+        this.runtimeMethod = runtimeMethod;
         random.nextBytes(key);
         random.nextBytes(noncePrefix);
         for (int i = 0; i < encode.length; i++) encode[i] = (byte) i;
@@ -82,6 +85,8 @@ final class EncryptedPrograms {
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         ByteBuffer index = littleEndian(4 + count * 4).putInt(count);
         writeJniString(payload, p.owner);
+        writeJniString(payload, runtimeOwner);
+        writeJniString(payload, runtimeMethod);
         for (Linkage link : p.links) {
             index.putInt(index.capacity() + payload.size());
             writeJniString(payload, link.name);
@@ -91,6 +96,10 @@ final class EncryptedPrograms {
             payload.write(params.length);
             payload.write(kind(link.resultType()));
             for (Type param : params) payload.write(kind(param));
+            if (link.symbolicOwner != null) {
+                payload.write(link.symbolicOpcode);
+                writeJniString(payload, link.symbolicOwner);
+            }
         }
         byte[] nonce = littleEndian(12).put(noncePrefix).putInt(p.id).array();
         nonce[0] ^= (byte) 0x40;

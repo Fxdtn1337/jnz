@@ -61,6 +61,12 @@ public final class Frontend implements Opcodes {
     public static Result transform(Map<String, byte[]> entries, String includes, String excludes,
                                    boolean strict, String bootstrapOwner, String bootstrapMethod,
                                    boolean rejectJavaBridges) throws IOException {
+        return transform(entries, includes, excludes, strict, bootstrapOwner, bootstrapMethod, rejectJavaBridges, null, null);
+    }
+
+    public static Result transform(Map<String, byte[]> entries, String includes, String excludes,
+                                   boolean strict, String bootstrapOwner, String bootstrapMethod,
+                                   boolean rejectJavaBridges, String literalOwner, String literalBootstrap) throws IOException {
         Result result = new Result();
         MethodSelector selector = new MethodSelector(includes, excludes);
         Map<String, byte[]> changes = new HashMap<>();
@@ -79,7 +85,7 @@ public final class Frontend implements Opcodes {
                 throw new IOException("Unsupported class version " + major + "." + minor + " in " + entry);
             try {
                 processClass(entry, bytes, major, minor, multiRelease, selector, changes, result,
-                        bootstrapOwner, bootstrapMethod, rejectJavaBridges);
+                        bootstrapOwner, bootstrapMethod, rejectJavaBridges, literalOwner, literalBootstrap);
             } catch (RuntimeException ex) {
                 result.skips.add(new String[] {entry, "", "", "obfuscation-incompatible: "
                         + ex.getClass().getSimpleName() + ": " + ex.getMessage()});
@@ -151,7 +157,8 @@ public final class Frontend implements Opcodes {
     private static void processClass(String entry, byte[] bytes, int major, int minor,
                                      boolean multiRelease, MethodSelector selector,
                                      Map<String, byte[]> changes, Result result,
-                                     String bootstrapOwner, String bootstrapMethod, boolean rejectJavaBridges) {
+                                     String bootstrapOwner, String bootstrapMethod, boolean rejectJavaBridges,
+                                     String literalOwner, String literalBootstrap) {
         ClassReader reader = new ClassReader(bytes);
         ClassNode owner = new ClassNode(ASM9);
         reader.accept(owner, 0);
@@ -182,7 +189,7 @@ public final class Frontend implements Opcodes {
         Map<MethodNode, InitializerTail> initializerPlans = new IdentityHashMap<>();
         List<Initializer> initializerRecords = new ArrayList<>();
         Set<String> occupiedNames = new HashSet<>();
-        NativeMembers members = new NativeMembers(owner);
+        NativeMembers members = new NativeMembers(owner, literalOwner, literalBootstrap);
         for (MethodNode method : owner.methods) occupiedNames.add(method.name);
         int firstId = result.programs.size();
         for (MethodNode method : owner.methods) {
@@ -326,7 +333,7 @@ public final class Frontend implements Opcodes {
                         bind(mv, owner.name, firstId, bootstrapOwner, bootstrapMethod);
                     }
                     @Override public void visitMaxs(int stack, int locals) {
-                        super.visitMaxs(Math.max(2, stack), locals);
+                        super.visitMaxs(Math.max(3, stack), locals);
                     }
                 };
             }
@@ -349,7 +356,7 @@ public final class Frontend implements Opcodes {
                     m.visitCode();
                     bind(m, owner.name, firstId, bootstrapOwner, bootstrapMethod);
                     m.visitInsn(RETURN);
-                    m.visitMaxs(2, 0);
+                    m.visitMaxs(3, 0);
                     m.visitEnd();
                 }
                 super.visitEnd();
@@ -362,6 +369,9 @@ public final class Frontend implements Opcodes {
                              String bootstrapOwner, String bootstrapMethod) {
         method.visitLdcInsn(Type.getObjectType(owner));
         method.visitLdcInsn(firstId);
-        method.visitMethodInsn(INVOKESTATIC, bootstrapOwner, bootstrapMethod, "(Ljava/lang/Class;I)V", false);
+        method.visitMethodInsn(INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
+                "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
+        method.visitMethodInsn(INVOKESTATIC, bootstrapOwner, bootstrapMethod,
+                "(Ljava/lang/Class;ILjava/lang/invoke/MethodHandles$Lookup;)V", false);
     }
 }

@@ -23,7 +23,8 @@ public final class NativeCompiler {
     private NativeCompiler() {}
 
     public static List<Path> compile(List<Program> programs, Path work, String target, String zig,
-                                     Set<Integer> directIds, String bridgeOwner, String registerMethod)
+                                     Set<Integer> directIds, String bridgeOwner, String registerMethod,
+                                     String runtimeOwner, String runtimeMethod)
             throws IOException, InterruptedException {
         if (!TARGETS.contains(target)) throw new IOException("Unsupported Zig target: " + target);
         if (programs.isEmpty()) return Collections.emptyList();
@@ -36,7 +37,7 @@ public final class NativeCompiler {
             }
         }
         SecureRandom random = new SecureRandom();
-        EncryptedPrograms encrypted = new EncryptedPrograms(random);
+        EncryptedPrograms encrypted = new EncryptedPrograms(random, runtimeOwner, runtimeMethod);
         Set<Integer> ids = new HashSet<>();
         for (Program p : programs) {
             if (!ids.add(p.id)) throw new IOException("Duplicate method ID " + p.id);

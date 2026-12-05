@@ -5,7 +5,7 @@ import java.util.Arrays;
 /** CLI 和 GUI 共用的版本与命令说明。 */
 public final class CliInfo {
     public static final String VERSION = version();
-    public static final String Versions = "1.0.1";
+    public static final String Versions = "2.0.0";
     private static final String BANNER = "J2Rust " + VERSION + "  |  JVM 字节码 → Rust / JNI";
     private static final String CONFIG = "  --config FILE      读取 UTF-8 .properties，命令行同名选项优先\n";
     private static final String FILTER = "  --include GLOB     选择包、类、方法或注解，逗号分隔，默认 *\n"

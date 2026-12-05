@@ -42,6 +42,19 @@ pub fn receiver(env: jni.Env, owner: jni.Ref, value: u64) !jni.Ref {
     return object;
 }
 
+pub fn ownTypeOperation(env: jni.Env, owner: jni.Ref, op: u8, values: []const u64) !?u64 {
+    if (owner == null) return error.InvalidCode;
+    if (op == 5) {
+        if (values.len != 0) return error.InvalidCode;
+        const duplicate = jni.entry(*const fn (jni.Env, jni.Ref) callconv(.c) jni.Ref, env, 25);
+        return fromRef(duplicate(env, owner));
+    }
+    if (values.len != 1) return error.InvalidCode;
+    const value = values[0];
+    if (op == 193) return if (value != 0 and instanceOf(env, asRef(value), owner)) 1 else 0;
+    return error.InvalidCode;
+}
+
 pub fn string(env: jni.Env, literal: [*:0]const u8) !?u64 {
     // The compiler writes JNI modified UTF-8, preserving JVM UTF-16 code units including NUL.
     const create = jni.entry(*const fn (jni.Env, [*:0]const u8) callconv(.c) jni.Ref, env, 167);
@@ -180,14 +193,18 @@ fn validateFieldReference(env: jni.Env, owner: jni.Ref, id: jni.Ref, static: boo
     if (declared == null or !instanceOf(env, value, declared)) return error.InvalidCode;
 }
 
-pub fn fieldOp(env: jni.Env, owner: jni.Ref, op: u8, name: [*:0]const u8, descriptor: [*:0]const u8, values: []const u64) !?u64 {
+pub fn fieldOp(env: jni.Env, owner: jni.Ref, op: u8, name: [*:0]const u8, descriptor: [*:0]const u8, values: []const u64, cached: *jni.Ref) !?u64 {
     const static = op == 178 or op == 179;
     const store = op == 179 or op == 181;
     const receiver_slots: usize = if (static) 0 else 1;
     if (values.len != receiver_slots + @as(usize, if (store) 1 else 0)) return error.InvalidCode;
     const target = if (static) owner else try receiver(env, owner, values[0]);
-    const get = jni.entry(*const fn (jni.Env, jni.Ref, [*:0]const u8, [*:0]const u8) callconv(.c) jni.Ref, env, if (static) 144 else 94);
-    const id = get(env, owner, name, descriptor) orelse return error.PendingException;
+    var id = cached.*;
+    if (id == null) {
+        const get = jni.entry(*const fn (jni.Env, jni.Ref, [*:0]const u8, [*:0]const u8) callconv(.c) jni.Ref, env, if (static) 144 else 94);
+        id = get(env, owner, name, descriptor) orelse return error.PendingException;
+        cached.* = id;
+    }
     const kind = if (descriptor[0] == '[') 'L' else descriptor[0];
     const offset = if (kind == 'L') 0 else 1 + try elementOffset(kind);
     if (store) {

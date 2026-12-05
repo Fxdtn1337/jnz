@@ -26,7 +26,6 @@ final class RuntimeObfuscator {
     private static final String CODEC = Bundle.RUNTIME + "StringMask";
     private static final String NAMESPACE = Bundle.RUNTIME + "ResourceNamespace";
     private static final String MANIFEST = Bundle.RUNTIME + "ManifestRoot";
-    private static final String BIND = "(Ljava/lang/Class;I)V";
     private static final String REVEAL = "(Ljava/lang/String;I)Ljava/lang/String;";
     static final List<String> TEMPLATES = templateNames();
 
@@ -41,7 +40,7 @@ final class RuntimeObfuscator {
                 "ClassRoute", "GroupRoute", "BridgeNames", "BridgeResolver", "BindingFailure",
                 "HostCpu", "HostSystem", "LinuxAbi", "TempWorkspace", "ModuleBudget",
                 "ModuleSource", "ModuleTransfer", "ChunkFrame", "DecodedChunk", "ChunkInflater",
-                "LoadedGroup", "StagingCleanup"));
+                "LoadedGroup", "StagingCleanup", "SymbolicLinks"));
         templates.replaceAll(name -> Bundle.RUNTIME + name);
         return Collections.unmodifiableList(templates);
     }
@@ -65,7 +64,8 @@ final class RuntimeObfuscator {
                                                            String[] exceptions) {
                     if (!name.startsWith("<")) {
                         String mapped;
-                        if (type.equals(BOOTSTRAP) && name.equals("bind") && desc.equals(BIND)) mapped = layout.bootstrapMethod();
+                        if (type.equals(BOOTSTRAP) && Arrays.asList("bind", "resolve", "execute", "unbox").contains(name))
+                            mapped = layout.bootstrapMethod();
                         else if (type.equals(LITERAL_SITE) && name.equals("link")) mapped = layout.literalBootstrap();
                         else if (type.equals(LITERAL_SITE) && name.equals("decode")) mapped = layout.literalDecode();
                         else mapped = layout.name('m');

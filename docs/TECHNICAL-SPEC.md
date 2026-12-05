@@ -40,7 +40,7 @@ if strict and any_skip:
 
 方法 IR 包含全局方法 ID、该 class 条目的首方法 ID、原条目、owner、名称、描述符、static 标记、最大局部槽数、最大栈槽数，及固定三元组序列 `(opcode, operand_a, operand_b)`。宽常量按低 32 位在前编码。局部变量槽遵循 JVM 的 `long` 和 `double` 双槽规则，VM 操作数栈每个值用一个 `u64`。栈置换读 ASM 帧中的类别宽度，经临时槽重排。整型 switch 降为保存键、逐项比较和默认分支。
 
-对象引用使用对应调用线程的 JNI 句柄。基本数组创建、数组元素访问、长度、字符串字面量和可验证的本类字段或调用有 JNI 原生路径。需要保留 JVM 解析语义的指令通过原类中的短链接桩执行。每个桩包含一条符号操作和参数加载或返回。Rust 直编函数或 VM 处理分支、运算、循环和栈状态。局部 JNI 结果提升到外层本地引用帧，解释器定期释放已离开局部槽和栈的引用。指定 `--java-bridges reject` 时，有 JVM 链接桩或未转换的选中方法会使构建失败。
+对象引用使用对应调用线程的 JNI 句柄。基本数组创建、数组元素访问、长度、字符串字面量和可验证的本类字段或调用有 JNI 原生路径。普通跨类符号使用原类初始化时传入的 `MethodHandles.Lookup` 解析，符号和描述符保存在认证加密的原生链接表。输入已有的自定义动态调用、动态常量及部分 JVM 指令通过原类中的短链接桩执行。Rust 直编函数或 VM 处理分支、运算、循环和栈状态。局部 JNI 结果提升到外层本地引用帧，解释器定期释放已离开局部槽和栈的引用。指定 `--java-bridges reject` 时，有 JVM 链接桩或未转换的选中方法会使构建失败。
 
 参考的本地 JNIC C 生成路径包括 `LocalVariablesGenerator` 的 JNI 参数槽、`NativeInitializerVisitor` 的初始化绑定以及 `NativeRegistrationGenerator` 的表注册。这里由 Rust 或 Zig thunk 封装同一类 JNI ABI。`NEW` 在原 PC 通过类字面量和 JNI 分配对象，对应 `invokespecial <init>` 调用构造器。构造器的 JVM 必要操作留在原方法。VM 按原异常表顺序选择处理器，使用原 Throwable 对象，未匹配时抛回 JVM。同步块由 JNI monitor 维护，解释器跟踪仍持有的锁并在异常终止时清理。
 

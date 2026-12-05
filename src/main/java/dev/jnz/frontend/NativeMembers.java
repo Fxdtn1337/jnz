@@ -15,16 +15,29 @@ import static org.objectweb.asm.Opcodes.*;
 final class NativeMembers {
     static final NativeMembers EMPTY = new NativeMembers(null);
     private final String owner;
+    private final String literalOwner, literalBootstrap;
     private final Map<String, Map<String, Integer>> fields = new HashMap<>();
     private final Map<String, Map<String, Integer>> methods = new HashMap<>();
 
     NativeMembers(ClassNode type) {
+        this(type, null, null);
+    }
+
+    NativeMembers(ClassNode type, String literalOwner, String literalBootstrap) {
+        this.literalOwner = literalOwner;
+        this.literalBootstrap = literalBootstrap;
         owner = type == null || (type.access & ACC_INTERFACE) != 0 ? null : type.name;
         if (owner == null) return;
         for (FieldNode field : type.fields)
             fields.computeIfAbsent(field.name, name -> new HashMap<>()).put(field.desc, field.access);
         for (MethodNode method : type.methods)
             methods.computeIfAbsent(method.name, name -> new HashMap<>()).put(method.desc, method.access);
+    }
+
+    boolean generatedLiteral(org.objectweb.asm.tree.InvokeDynamicInsnNode call) {
+        return call.bsm.getOwner().equals(literalOwner) && call.bsm.getName().equals(literalBootstrap)
+                && call.desc.equals("()Ljava/lang/String;") && call.bsmArgs.length == 2
+                && call.bsmArgs[0] instanceof String && call.bsmArgs[1] instanceof Integer;
     }
 
     boolean field(FieldInsnNode field) {

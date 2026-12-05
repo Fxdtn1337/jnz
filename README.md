@@ -12,6 +12,7 @@ J2Rust 把 JAR 里的 Java 方法编译成 Rust 和 JNI 动态库。构建完成
 
 | 版本 | 说明 |
 | --- | --- |
+| `2.0.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.0.0)。普通方法调用、字段访问和类型操作通过共享运行时解析，减少转换后业务类中的 JVM 链接桥。 |
 | `1.0.1` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v1.0.1)。新增主入口检查、指定和强制转换。 |
 | `1.0.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v1.0.0)。扩展 Rust/JNI 执行覆盖，更新 VM 与资源分片格式。 |
 | `0.1.0` | 首版已上传 GitHub。下载入口见 [GitHub Releases](https://github.com/Fxdtn1337/jnz/releases)。 |
@@ -73,7 +74,7 @@ java -jar out\j2rust.jar emit-rust --help
 | `--strict` / `--no-strict` | 设置遇到已选但无法转换的方法时是否中止。普通模式继续构建并在报告中给出原因。 |
 | `--native-backend rust\|zig` | 默认 Rust，Zig 兼容后端可显式选择。Rust 的 JNI 辅助静态库也由 Zig 编译。 |
 | `--vm-coverage direct\|full\|partial` | `build` 默认使用双层 Rust VM，`emit-rust` 默认生成可读直编函数。带异常表的方法由 VM 执行。 |
-| `--java-bridges allow\|reject` | `reject` 会在选中方法需要 JVM 链接桩或无法转换时中止。选择该模式时，字符串预处理默认关闭，已支持的原始字面量仍通过加密的原生元数据交付。 |
+| `--java-bridges allow\|reject` | `reject` 会在选中方法需要 JVM 链接桩或无法转换时中止。该模式默认关闭字符串预处理，可以显式选择 `--string-cipher aes`。 |
 | `--main-class auto\|CLASS` | `auto` 按清单找到并要求转换应用入口。完整类名可指定入口，并在构建时写入清单。 |
 | `--flow-profile off\|balanced\|strong` | 默认 `balanced`，把符合条件的跳边汇入按键分派。增强档还处理符合条件的 switch 分支。 |
 | `--string-cipher off\|xor\|aes` | 默认 AES-GCM。还原所需的数据随输出分发，适合保护字面量。 |

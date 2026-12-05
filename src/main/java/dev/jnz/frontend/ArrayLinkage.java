@@ -4,7 +4,6 @@ import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.MultiANewArrayInsnNode;
-import org.objectweb.asm.tree.TypeInsnNode;
 
 import java.util.Arrays;
 
@@ -43,8 +42,6 @@ final class ArrayLinkage {
                 Type array = Type.getType("[" + NEWARRAY_TYPES.charAt(type - T_BOOLEAN));
                 return Linkage.nativeOperation(opcode, "array", array.getDescriptor(), array, INT);
             }
-            case ANEWARRAY:
-                return new Linkage(name, node, arrayOf(Type.getObjectType(((TypeInsnNode) node).desc)), INT);
             case MULTIANEWARRAY: {
                 MultiANewArrayInsnNode array = (MultiANewArrayInsnNode) node;
                 Type[] dimensions = new Type[array.dims];

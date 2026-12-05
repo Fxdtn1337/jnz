@@ -21,10 +21,14 @@ public final class Linkage {
     public static final int OPCODE = 254;
     public static final int JVM_OPERATION = 0, ALLOCATE = 1, CONSTRUCT = 2;
     private static final int INTERN_LITERAL = 3, INTERN_EMPTY = 4;
+    private static final int OWN_CLASS_LITERAL = 5;
+    public static final int SYMBOLIC = 6, SYMBOLIC_NEW = 7;
     private static final Type NONE = Type.VOID_TYPE;
     private static final Type OBJECT = Type.getType(Object.class);
     public final String name, descriptor;
     public final int mode;
+    public final String symbolicOwner;
+    public final int symbolicOpcode;
     private final AbstractInsnNode instruction;
     private final Type output;
     private final Type[] inputs;
@@ -34,12 +38,19 @@ public final class Linkage {
     }
 
     private Linkage(int mode, String name, String descriptor, AbstractInsnNode instruction, Type output, Type... inputs) {
+        this(mode, name, descriptor, instruction, output, null, 0, inputs);
+    }
+
+    private Linkage(int mode, String name, String descriptor, AbstractInsnNode instruction, Type output,
+                    String symbolicOwner, int symbolicOpcode, Type... inputs) {
         this.mode = mode;
         this.name = name;
         this.instruction = instruction;
         this.output = output;
         this.inputs = inputs;
         this.descriptor = descriptor;
+        this.symbolicOwner = symbolicOwner;
+        this.symbolicOpcode = symbolicOpcode;
     }
 
     public Type[] argumentTypes() { return inputs.clone(); }
@@ -50,10 +61,19 @@ public final class Linkage {
         return new Linkage(mode, name, descriptor, null, output, inputs);
     }
 
+    private static Linkage symbolic(int opcode, String owner, String name, String descriptor, Type output, Type... inputs) {
+        return new Linkage(opcode == NEW ? SYMBOLIC_NEW : SYMBOLIC, name, descriptor, null, output, owner, opcode, inputs);
+    }
+
     static Linkage create(AbstractInsnNode instruction, String caller, String name, Set<String> occupied,
                           NativeMembers members) {
         int op = instruction.getOpcode();
         while (occupied.contains(name)) name += "$";
+        if (op == ANEWARRAY) {
+            String component = ((TypeInsnNode) instruction).desc;
+            Type result = Type.getType("[" + Type.getObjectType(component).getDescriptor());
+            return symbolic(ANEWARRAY, component, "array", result.getDescriptor(), result, Type.INT_TYPE);
+        }
         Linkage array = ArrayLinkage.create(name, instruction);
         if (array != null) return array;
         if (instruction instanceof FieldInsnNode) {
@@ -66,7 +86,7 @@ public final class Linkage {
             Type[] args = instance ? (write ? new Type[]{owner, value} : new Type[]{owner})
                     : (write ? new Type[]{value} : new Type[0]);
             if (members.field(field)) return nativeOperation(op, field.name, field.desc, result, args);
-            return new Linkage(name, instruction, result, args);
+            return symbolic(op, field.owner, field.name, field.desc, result, args);
         }
         if (instruction instanceof MethodInsnNode) {
             MethodInsnNode method = (MethodInsnNode) instruction;
@@ -75,20 +95,28 @@ public final class Linkage {
             Type result = Type.getReturnType(method.desc);
             boolean direct = members.method(method, params);
             if (op == INVOKESTATIC) return direct ? nativeOperation(op, method.name, method.desc, result, params)
-                    : new Linkage(name, instruction, result, params);
+                    : symbolic(op, method.owner, method.name, method.desc, result, params);
             Type[] inputs = new Type[params.length + 1];
             boolean constructor = op == INVOKESPECIAL && method.name.equals("<init>");
             inputs[0] = Type.getObjectType(op == INVOKESPECIAL ? caller : method.owner);
             System.arraycopy(params, 0, inputs, 1, params.length);
             if (constructor) return new Linkage(CONSTRUCT, method.owner, method.desc, null, NONE, inputs);
             if (direct) return nativeOperation(op, method.name, method.desc, result, inputs);
-            return new Linkage(name, instruction, result, inputs);
+            if (method.owner.startsWith("java/lang/invoke/")) return new Linkage(name, instruction, result, inputs);
+            return symbolic(op, method.owner, method.name, method.desc, result, inputs);
         }
-        if (op == NEW) return classToken(name, ((TypeInsnNode) instruction).desc, ALLOCATE);
-        if (op == CHECKCAST) return new Linkage(name, instruction, Type.getObjectType(((TypeInsnNode) instruction).desc), OBJECT);
-        if (op == INSTANCEOF) return new Linkage(name, instruction, Type.INT_TYPE, OBJECT);
+        if (op == NEW) return symbolic(NEW, ((TypeInsnNode) instruction).desc, "new", "()V", Type.getType(Class.class));
+        if (op == CHECKCAST || op == INSTANCEOF) {
+            String target = ((TypeInsnNode) instruction).desc;
+            Type result = op == CHECKCAST ? Type.getObjectType(target) : Type.INT_TYPE;
+            if (op == INSTANCEOF && caller.equals(target))
+                return nativeOperation(op, target, "Ljava/lang/Object;", result, OBJECT);
+            return symbolic(op, target, "type", result.getDescriptor(), result, OBJECT);
+        }
         if (instruction instanceof InvokeDynamicInsnNode) {
             InvokeDynamicInsnNode call = (InvokeDynamicInsnNode) instruction;
+            if (members.generatedLiteral(call)) return symbolic(201, "java/lang/String", (String) call.bsmArgs[0],
+                    call.bsmArgs[1].toString(), Type.getType(String.class));
             return new Linkage(name, instruction, Type.getReturnType(call.desc), Type.getArgumentTypes(call.desc));
         }
         if (instruction instanceof LdcInsnNode) {
@@ -103,9 +131,12 @@ public final class Linkage {
             if (value instanceof Handle)
                 return new Linkage(name, instruction, Type.getObjectType("java/lang/invoke/MethodHandle"));
             if (value instanceof Type) {
-                int sort = ((Type) value).getSort();
+                Type type = (Type) value;
+                int sort = type.getSort();
+                if (sort == Type.OBJECT && caller.equals(type.getInternalName()))
+                    return nativeOperation(OWN_CLASS_LITERAL, caller, "Ljava/lang/Class;", Type.getType(Class.class));
                 if (sort == Type.OBJECT || sort == Type.ARRAY)
-                    return new Linkage(name, instruction, Type.getType(Class.class));
+                    return classToken(type.getInternalName());
                 if (sort == Type.METHOD)
                     return new Linkage(name, instruction, Type.getObjectType("java/lang/invoke/MethodType"));
             }
@@ -113,9 +144,9 @@ public final class Linkage {
         return null;
     }
 
-    static Linkage classToken(String name, String owner, int mode) {
+    static Linkage classToken(String owner) {
         Type type = Type.getType(Class.class);
-        return new Linkage(mode, name, Type.getMethodDescriptor(type), new LdcInsnNode(Type.getObjectType(owner)), type);
+        return symbolic(LDC, owner, "class", type.getDescriptor(), type);
     }
 
     private static boolean isContextSensitive(MethodInsnNode method) {
