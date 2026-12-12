@@ -9,7 +9,7 @@ import java.util.Arrays;
 
 import static org.objectweb.asm.Opcodes.*;
 
-/** 原类中的数组操作桥，保留 JVM 的边界、空值和元素类型检查。 */
+/** 数组操作的类型信息与分配方式。 */
 final class ArrayLinkage {
     private static final Type OBJECT = Type.getType(Object.class);
     private static final Type INT = Type.INT_TYPE;
@@ -46,7 +46,10 @@ final class ArrayLinkage {
                 MultiANewArrayInsnNode array = (MultiANewArrayInsnNode) node;
                 Type[] dimensions = new Type[array.dims];
                 Arrays.fill(dimensions, INT);
-                return new Linkage(name, node, Type.getType(array.desc), dimensions);
+                Type result = Type.getType(array.desc);
+                // 255 维超出 MethodHandle 参数槽上限，保留原 JVM 指令。
+                if (array.dims >= 255) return new Linkage(name, node, result, dimensions);
+                return Linkage.symbolic(opcode, array.desc, "array", Integer.toString(array.dims), result, dimensions);
             }
             case ARRAYLENGTH:
                 return Linkage.nativeOperation(opcode, "array", "Ljava/lang/Object;", INT, OBJECT);

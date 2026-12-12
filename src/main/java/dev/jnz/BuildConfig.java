@@ -1,5 +1,6 @@
 package dev.jnz;
 
+import dev.jnz.protect.BytecodePass;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -18,11 +19,12 @@ import java.util.Set;
 /** 按 Java properties 格式读取配置。文件内的相对路径以配置文件所在目录为基准。 */
 public final class BuildConfig {
     private static final Set<String> INSPECT_OPTIONS = names("input", "include", "exclude", "report", "strict",
-            "java-bridges", "pre-obfuscation", "flow-profile", "string-cipher", "main-class");
+            "java-bridges", "transforms", "pre-obfuscation", "flow-profile", "bytecode-profile", "string-cipher", "main-class");
     private static final Set<String> BUILD_OPTIONS = names("input", "include", "exclude", "report", "strict",
             "output", "targets", "shard-size", "module-size", "work-dir", "zig", "rustc", "vm-coverage",
-            "vm-include", "jni-bridges", "pre-obfuscation", "native-backend", "flow-profile", "string-cipher",
-            "java-bridges", "loader-codec", "main-class");
+            "vm-include", "jni-bridges", "transforms", "pre-obfuscation", "native-backend", "flow-profile", "bytecode-profile", "string-cipher",
+            "loader-bytecode-profile", "loader-flow-profile", "loader-string-cipher",
+            "java-bridges", "loader-codec", "main-class", "native-output", "integrity");
     private static final Set<String> PATH_OPTIONS = names("input", "output", "report", "work-dir", "rustc", "zig");
 
     private BuildConfig() {}
@@ -70,6 +72,8 @@ public final class BuildConfig {
 
     static Set<String> optionsFor(String command) {
         switch (command) {
+            case "verify": return names("input", "sha256");
+            case "obfuscate": return names("input", "output", "include", "exclude", "report", "transforms");
             case "inspect": return INSPECT_OPTIONS;
             case "build":
             case "emit-rust": return BUILD_OPTIONS;
@@ -85,11 +89,18 @@ public final class BuildConfig {
 
     static void validateChoice(String name, String value) {
         switch (name) {
+            case "transforms": dev.jnz.frontend.transform.Transform.parse(value); break;
             case "native-backend": requireChoice(name, value, "rust", "zig"); break;
+            case "native-output": requireChoice(name, value, "embedded", "external"); break;
+            case "integrity": requireChoice(name, value, "module", "jar"); break;
             case "vm-coverage": requireChoice(name, value, "direct", "full", "partial"); break;
             case "pre-obfuscation": requireChoice(name, value, "full", "off"); break;
+            case "loader-flow-profile":
             case "flow-profile": requireChoice(name, value, "off", "balanced", "strong"); break;
-            case "string-cipher": requireChoice(name, value, "off", "xor", "aes"); break;
+            case "loader-bytecode-profile":
+            case "bytecode-profile": BytecodePass.parse(value); break;
+            case "loader-string-cipher":
+            case "string-cipher": requireChoice(name, value, "off", "xor", "aes", "chacha20", "mixed"); break;
             case "java-bridges": requireChoice(name, value, "allow", "reject"); break;
             case "loader-codec": requireChoice(name, value, "auto", "raw", "deflate"); break;
             default: break;

@@ -32,12 +32,17 @@ final class ZigSource {
         Collections.shuffle(layout, random);
         for (Program program : layout) {
             boolean direct = directIds.contains(program.id);
-            if (direct) DirectSource.emit(out, program);
-            thunk(out, program, direct);
+            String constants = "\"\"";
+            if (direct) {
+                DirectConstants pool = DirectSource.emit(out, program);
+                encrypted.writeConstants(program, pool, directory);
+                if (!pool.isEmpty()) constants = "@embedFile(\"c" + program.id + ".bin\")";
+            }
+            thunk(out, program, direct, constants);
         }
 
         Map<Integer, List<Program>> owners = new LinkedHashMap<>();
-        for (Program program : programs) owners.computeIfAbsent(program.classId, k -> new ArrayList<>()).add(program);
+        for (Program program : layout) owners.computeIfAbsent(program.classId, k -> new ArrayList<>()).add(program);
         out.append("export fn ").append(registerSymbol)
            .append("(env: jni.Env, _: jni.Ref, cls: jni.Ref, id: i32) callconv(.c) void {\n")
            .append("    switch (id) {\n");
@@ -62,12 +67,12 @@ final class ZigSource {
         out.append("\n};\n");
     }
 
-    private static void thunk(StringBuilder out, Program p, boolean direct) throws IOException {
-        Type[] args = Type.getArgumentTypes(p.desc);
+    private static void thunk(StringBuilder out, Program p, boolean direct, String constants) throws IOException {
+        Type[] args = Type.getArgumentTypes(p.nativeDesc);
         char result = kind(Type.getReturnType(p.desc));
-        out.append("fn thunk_").append(p.id).append("(env: jni.Env, ").append(p.isStatic ? "_" : "receiver").append(": jni.Ref");
+        out.append("fn thunk_").append(p.id).append("(env: jni.Env, ").append(p.nativeStatic() ? "_" : "receiver").append(": jni.Ref");
         StringBuilder slots = new StringBuilder("&[_]u64{");
-        if (!p.isStatic) slots.append("vm.fromRef(receiver),");
+        if (!p.nativeStatic()) slots.append("vm.fromRef(receiver),");
         for (int i = 0; i < args.length; i++) {
             char type = kind(args[i]);
             out.append(", a").append(i).append(": ").append(zigType(type));
@@ -84,7 +89,8 @@ final class ZigSource {
         String handlers = p.handlers.length == 0 ? "\"\"" : "@embedFile(\"h" + p.id + ".bin\")";
         if (direct) {
             out.append("vm.invokeDirect(env, ").append(p.id).append(", ").append(p.maxLocals).append(", ").append(p.maxStack)
-               .append(", ").append(links).append(", &key, ").append(slots).append(", d").append(p.id).append(");\n");
+               .append(", ").append(links).append(", ").append(constants)
+               .append(", &key, ").append(slots).append(", d").append(p.id).append(");\n");
         } else {
             out.append("vm.invoke(env, .{ .id = ").append(p.id).append(", .locals = ").append(p.maxLocals)
                .append(", .stack = ").append(p.maxStack).append(", .blob = @embedFile(\"p").append(p.id)

@@ -42,7 +42,6 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
-import javax.swing.JSplitPane;
 import javax.swing.JTextArea;
 import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
@@ -51,7 +50,6 @@ import javax.swing.SwingWorker;
 import javax.swing.UIManager;
 import javax.swing.WindowConstants;
 import javax.swing.border.EmptyBorder;
-import javax.swing.plaf.basic.BasicSplitPaneUI;
 
 import static dev.jnz.gui.StudioStyle.*;
 import static dev.jnz.gui.StudioStyle.ButtonKind.PRIMARY;
@@ -61,9 +59,12 @@ import static dev.jnz.gui.StudioStyle.ButtonKind.SECONDARY;
 public final class Workbench {
     private static final int LOG_LIMIT = 65_536;
     private final JFrame frame = new JFrame("J2Rust · 转换工作台");
-    private final JLabel pageTitle = label("", 27, Font.BOLD, INK);
+    private final JLabel pageTitle = label("", 22, Font.BOLD, INK);
     private final JLabel pageDetail = label("", 13, Font.PLAIN, MUTED);
     private final JLabel status = label("就绪", 13, Font.BOLD, INK);
+    private final JLabel methodCount = label("—", 25, Font.BOLD, INK);
+    private final JLabel initCount = label("—", 25, Font.BOLD, INK);
+    private final JLabel skipCount = label("—", 25, Font.BOLD, INK);
     private final JLabel activity = label("", 12, Font.PLAIN, MUTED);
     private final JTextArea log = new JTextArea() {
         @Override protected void paintComponent(Graphics graphics) {
@@ -76,9 +77,9 @@ public final class Workbench {
         }
     };
     private final JButton inspect = button("检查方法", SECONDARY);
-    private final JButton build = button("构建 JAR", PRIMARY);
+    private final JButton build = button("开始构建", PRIMARY);
     private final JButton report = button("打开报告", SECONDARY);
-    private final JButton output = button("打开产物位置", SECONDARY);
+    private final JButton output = button("产物目录", SECONDARY);
     private final JProgressBar progress = new JProgressBar();
     private final WorkbenchForm form = new WorkbenchForm(frame, this::notice);
     private final BufferedImage brandMark = loadBrand();
@@ -98,18 +99,17 @@ public final class Workbench {
 
         JPanel shell = new JPanel(new BorderLayout());
         shell.setBackground(CANVAS);
-        shell.add(rail(), BorderLayout.WEST);
+        shell.add(toolbar(), BorderLayout.NORTH);
         JPanel desktop = new JPanel(new BorderLayout());
         desktop.setOpaque(false);
-        desktop.add(header(), BorderLayout.NORTH);
         desktop.add(workspace(), BorderLayout.CENTER);
         desktop.add(footer(), BorderLayout.SOUTH);
         shell.add(desktop, BorderLayout.CENTER);
         frame.setContentPane(shell);
         frame.getRootPane().setDefaultButton(build);
         Rectangle available = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        frame.setMinimumSize(new Dimension(Math.min(805, available.width), Math.min(585, available.height)));
-        frame.setSize(Math.min(1120, available.width), Math.min(810, available.height));
+        frame.setMinimumSize(new Dimension(Math.min(900, available.width), Math.min(585, available.height)));
+        frame.setSize(Math.min(1180, available.width), Math.min(820, available.height));
         frame.setLocationRelativeTo(null);
     }
 
@@ -117,70 +117,54 @@ public final class Workbench {
         Runnable launch = () -> {
             try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
             catch (Exception ignored) { /* Native look and feel is optional. */ }
+            UIManager.put("Label.font", type(14, Font.PLAIN));
+            UIManager.put("ComboBox.font", type(14, Font.PLAIN));
             new Workbench().frame.setVisible(true);
         };
         if (SwingUtilities.isEventDispatchThread()) launch.run();
         else EventQueue.invokeLater(launch);
     }
 
-    private JPanel rail() {
-        JPanel rail = new JPanel();
-        rail.setLayout(new BoxLayout(rail, BoxLayout.Y_AXIS));
-        rail.setBackground(RAIL);
-        rail.setPreferredSize(new Dimension(202, 1));
-        rail.setBorder(new EmptyBorder(25, 16, 17, 16));
-
-        JPanel mark = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        mark.setOpaque(false);
-        mark.setAlignmentX(LEFT_ALIGNMENT);
-        JLabel image = label("JR", 18, Font.BOLD, INK);
-        image.setOpaque(true);
-        image.setBackground(PAPER);
-        image.setHorizontalAlignment(SwingConstants.CENTER);
-        image.setPreferredSize(new Dimension(48, 48));
-        image.getAccessibleContext().setAccessibleName("J2Rust Logo");
-        if (brandMark != null) {
-            image.setIcon(new ImageIcon(brand(42)));
-            image.setText("");
-        }
-        mark.add(image);
-        JPanel brand = new JPanel();
+    private JPanel toolbar() {
+        JPanel bar = new JPanel(new BorderLayout(24, 0));
+        bar.setBorder(new EmptyBorder(12, 23, 12, 23));
+        bar.setBackground(RAIL);
+        JPanel brand = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
         brand.setOpaque(false);
-        brand.setLayout(new BoxLayout(brand, BoxLayout.Y_AXIS));
-        brand.setBorder(new EmptyBorder(1, 10, 0, 0));
+        JLabel logo = label("JR", 16, Font.BOLD, INK);
+        logo.setOpaque(true);
+        logo.setBackground(PAPER);
+        if (brandMark != null) {
+            logo.setIcon(new ImageIcon(brand(40)));
+            logo.setText("");
+        }
+        brand.add(logo);
         brand.add(label("J2Rust", 22, Font.BOLD, PAPER));
         brand.add(label("v" + CliInfo.VERSION, 12, Font.PLAIN, RAIL_TEXT));
-        mark.add(brand);
-        mark.setMaximumSize(new Dimension(Integer.MAX_VALUE, mark.getPreferredSize().height));
-        rail.add(mark);
-        rail.add(Box.createVerticalStrut(32));
+        bar.add(brand, BorderLayout.WEST);
 
-        ButtonGroup links = new ButtonGroup();
-        installPage(rail, links, "project", "项目与产物", "指定源 JAR、输出位置和可复用的构建配置。", Glyph.PROJECT, true);
-        installPage(rail, links, "protection", "方法与混淆", "选择要转换的方法，并控制 VM、控制流和字符串处理。", Glyph.TRANSFORM, false);
-        installPage(rail, links, "native", "编译与平台", "设置原生后端、目标平台、工具链和 JNI 模块。", Glyph.TARGET, false);
-        rail.add(Box.createVerticalGlue());
-        JButton help = button("使用帮助", ButtonKind.CONSOLE);
-        help.setIcon(Glyph.HELP);
-        help.setHorizontalAlignment(SwingConstants.LEFT);
-        help.setAlignmentX(LEFT_ALIGNMENT);
-        help.setMaximumSize(new Dimension(Integer.MAX_VALUE, help.getPreferredSize().height));
+        JPanel tabs = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 0));
+        tabs.setOpaque(false);
+        ButtonGroup group = new ButtonGroup();
+        installPage(tabs, group, "project", "项目文件", "选择源文件和交付格式，或载入已有配置。", Glyph.PROJECT, true);
+        installPage(tabs, group, "protection", "转换规则", "按类、方法或注解限制转换范围。", Glyph.TRANSFORM, false);
+        installPage(tabs, group, "masks", "字节码混淆", "分别设置应用方法和内置 Loader 的混淆方式。", Glyph.MASK, false);
+        installPage(tabs, group, "native", "编译环境", "设置目标平台、工具链与模块分组。", Glyph.TARGET, false);
+        bar.add(tabs, BorderLayout.CENTER);
+        JButton help = button("帮助", ButtonKind.CONSOLE);
         help.setName("help");
+        help.setIcon(Glyph.HELP);
         help.addActionListener(event -> showHelp());
-        rail.add(help);
-        return rail;
+        bar.add(help, BorderLayout.EAST);
+        return bar;
     }
 
-    private static final float LEFT_ALIGNMENT = 0f;
-
-    private void installPage(JPanel rail, ButtonGroup links, String key, String title, String detail,
+    private void installPage(JPanel tabs, ButtonGroup group, String key, String title, String detail,
                              Glyph icon, boolean selected) {
         JToggleButton item = navigation(title, icon);
-        item.setAlignmentX(LEFT_ALIGNMENT);
         item.setName("section-" + key);
-        links.add(item);
-        rail.add(item);
-        rail.add(Box.createVerticalStrut(5));
+        group.add(item);
+        tabs.add(item);
         item.addActionListener(event -> showPage(key, title, detail));
         if (selected) {
             item.setSelected(true);
@@ -192,61 +176,73 @@ public final class Workbench {
         form.showPage(key);
         pageTitle.setText(title);
         pageDetail.setText(detail);
+        form.scrollRectToVisible(new Rectangle(0, 0, 1, 1));
     }
 
     private JPanel header() {
-        JPanel header = new JPanel();
+        JPanel header = new JPanel(new BorderLayout(0, 4));
         header.setOpaque(false);
-        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
-        header.setBorder(new EmptyBorder(21, 25, 15, 24));
-        pageTitle.setAlignmentX(LEFT_ALIGNMENT);
-        pageDetail.setAlignmentX(LEFT_ALIGNMENT);
-        header.add(pageTitle);
-        header.add(Box.createVerticalStrut(4));
-        header.add(pageDetail);
+        header.setBorder(new EmptyBorder(18, 22, 8, 22));
+        header.add(pageTitle, BorderLayout.NORTH);
+        header.add(pageDetail, BorderLayout.SOUTH);
         return header;
     }
 
+    private JPanel metric(String caption, JLabel value) {
+        JPanel metric = new JPanel(new BorderLayout(0, 5));
+        metric.setOpaque(false);
+        metric.add(label(caption, 13, Font.PLAIN, MUTED), BorderLayout.NORTH);
+        metric.add(value, BorderLayout.CENTER);
+        return metric;
+    }
+
+    private JPanel summary() {
+        JPanel summary = surface(PAPER, LINE);
+        summary.setLayout(new BorderLayout(0, 16));
+        summary.setBorder(new EmptyBorder(19, 20, 18, 16));
+        summary.add(label("转换概览", 16, Font.BOLD, INK), BorderLayout.NORTH);
+        JPanel counts = new JPanel(new java.awt.GridLayout(1, 3, 10, 0));
+        counts.setOpaque(false);
+        counts.add(metric("普通方法", methodCount));
+        counts.add(metric("初始化片段", initCount));
+        counts.add(metric("跳过项", skipCount));
+        summary.add(counts, BorderLayout.CENTER);
+        return summary;
+    }
+
     private JPanel workspace() {
+        JPanel editor = surface(PAPER, LINE);
+        editor.setLayout(new BorderLayout());
+        editor.add(header(), BorderLayout.NORTH);
         JScrollPane settings = new JScrollPane(form);
-        settings.setBorder(BorderFactory.createEmptyBorder());
-        settings.getViewport().setBackground(CANVAS);
+        settings.setBorder(new EmptyBorder(0, 3, 10, 3));
+        settings.setOpaque(false);
+        settings.getViewport().setBackground(PAPER);
         settings.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
-        settings.setMinimumSize(new Dimension(0, 190));
-
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, settings, terminal());
-        split.setOpaque(false);
-        split.setContinuousLayout(true);
-        split.setResizeWeight(0.66);
-        split.setDividerSize(10);
-        split.setUI(new BasicSplitPaneUI() {
-            @Override public javax.swing.plaf.basic.BasicSplitPaneDivider createDefaultDivider() {
-                return new javax.swing.plaf.basic.BasicSplitPaneDivider(this) {
-                    @Override public void paint(java.awt.Graphics graphics) {
-                        graphics.setColor(CANVAS);
-                        graphics.fillRect(0, 0, getWidth(), getHeight());
-                        graphics.setColor(LINE);
-                        int y = getHeight() / 2;
-                        graphics.fillRoundRect(getWidth() / 2 - 18, y - 1, 36, 3, 3, 3);
-                    }
-                };
+        settings.getVerticalScrollBar().setPreferredSize(new Dimension(9, 0));
+        editor.add(settings, BorderLayout.CENTER);
+        JPanel results = new JPanel(new BorderLayout(0, 16));
+        results.setOpaque(false);
+        results.add(summary(), BorderLayout.NORTH);
+        results.add(terminal(), BorderLayout.CENTER);
+        JPanel content = new JPanel(new BorderLayout(18, 0)) {
+            @Override public void doLayout() {
+                int width = Math.min(425, Math.max(300, (getWidth() - 48) / 3));
+                if (results.getPreferredSize().width != width) results.setPreferredSize(new Dimension(width, 0));
+                super.doLayout();
             }
-        });
-        split.setBorder(BorderFactory.createEmptyBorder());
-        SwingUtilities.invokeLater(() -> split.setDividerLocation(0.68));
-
-        JPanel wrapper = new JPanel(new BorderLayout());
-        wrapper.setOpaque(false);
-        wrapper.setBorder(new EmptyBorder(0, 24, 0, 24));
-        wrapper.add(split, BorderLayout.CENTER);
-        return wrapper;
+        };
+        content.setOpaque(false);
+        content.setBorder(new EmptyBorder(20, 24, 18, 24));
+        content.add(editor, BorderLayout.CENTER);
+        content.add(results, BorderLayout.EAST);
+        return content;
     }
 
     private JPanel terminal() {
-        JPanel terminal = new JPanel(new BorderLayout());
-        terminal.setBackground(CONSOLE);
-        terminal.setMinimumSize(new Dimension(0, 125));
-        terminal.setBorder(BorderFactory.createLineBorder(new Color(0x2a3c56), 1, true));
+        JPanel terminal = surface(CONSOLE, CONSOLE);
+        terminal.setLayout(new BorderLayout());
+        terminal.setBorder(new EmptyBorder(6, 6, 12, 6));
 
         JPanel heading = new JPanel(new BorderLayout());
         heading.setOpaque(false);
@@ -268,7 +264,7 @@ public final class Workbench {
                 notice("剪贴板正在使用，请重试");
             }
         });
-        JButton save = button("保存日志…", ButtonKind.CONSOLE);
+        JButton save = button("保存", ButtonKind.CONSOLE);
         save.setName("save-log");
         save.addActionListener(event -> saveLog());
         actions.add(copy);
@@ -279,8 +275,8 @@ public final class Workbench {
         log.setName("log");
         log.setEditable(false);
         log.setLineWrap(true);
-        log.setWrapStyleWord(true);
-        log.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+        log.setWrapStyleWord(false);
+        log.setFont(type(13, Font.PLAIN));
         log.setForeground(CONSOLE_TEXT);
         log.setCaretColor(CONSOLE_TEXT);
         log.setSelectedTextColor(PAPER);
@@ -290,13 +286,15 @@ public final class Workbench {
         log.getAccessibleContext().setAccessibleName("编译与检查日志");
         JScrollPane scroll = new JScrollPane(log);
         scroll.setBorder(BorderFactory.createEmptyBorder());
+        scroll.getViewport().setBackground(CONSOLE);
+        scroll.getVerticalScrollBar().setPreferredSize(new Dimension(9, 0));
         terminal.add(scroll);
         return terminal;
     }
 
     private JPanel footer() {
         JPanel footer = new JPanel(new BorderLayout(10, 0));
-        footer.setOpaque(false);
+        footer.setBackground(PAPER);
         footer.setBorder(new EmptyBorder(12, 24, 12, 24));
         JPanel state = new JPanel();
         state.setOpaque(false);
@@ -328,7 +326,7 @@ public final class Workbench {
         progress.setBorderPainted(false);
         progress.setPreferredSize(new Dimension(1, 3));
         progress.setForeground(ACCENT);
-        progress.setBackground(new Color(0xdbe5f8));
+        progress.setBackground(LINE);
         progress.setVisible(false);
         progress.getAccessibleContext().setAccessibleName("任务进行中");
         footer.add(progress, BorderLayout.SOUTH);
@@ -337,21 +335,48 @@ public final class Workbench {
 
     private void run(boolean compile) {
         if (busy) return;
+        lastOutput = null;
+        lastReport = null;
+        output.setVisible(false);
+        report.setVisible(false);
+        methodCount.setText("—");
+        initCount.setText("—");
+        skipCount.setText("—");
+        skipCount.setForeground(INK);
+        log.setText("");
         WorkbenchForm.Job job;
         try {
             job = form.prepare(compile);
         } catch (Exception error) {
+            status.setText(compile ? "构建失败" : "检查失败");
+            status.setForeground(ERROR);
             notice(error.getMessage());
+            append("[错误] " + error.getMessage() + "\n");
             return;
         }
-        log.setText("");
         activity.setText("");
+        activity.setToolTipText(null);
         status.setForeground(ACCENT);
         status.setText(compile ? "正在构建…" : "正在检查…");
         setBusy(true);
         new SwingWorker<Void, String>() {
+            private Path publishedReport;
+
             @Override protected Void doInBackground() throws Exception {
-                Main.execute(job.args, text -> publish(text));
+                Main.execute(job.args, text -> publish(text), new Main.InspectionListener() {
+                    @Override public void reportPublished(Path file) {
+                        publishedReport = file;
+                    }
+
+                    @Override public void inspected(int methods, int parts, int skips) {
+                        SwingUtilities.invokeLater(() -> {
+                            methodCount.setText(Integer.toString(methods));
+                            initCount.setText(Integer.toString(parts));
+                            skipCount.setText(Integer.toString(skips));
+                            skipCount.setForeground(skips == 0 ? OK : new Color(0xb65a15));
+                        });
+                    }
+                });
                 return null;
             }
 
@@ -373,7 +398,6 @@ public final class Workbench {
                     status.setText(compile ? "构建完成" : "检查完成");
                     status.setForeground(OK);
                     if (compile) lastOutput = Files.isRegularFile(job.output) ? job.output : null;
-                    lastReport = Files.isRegularFile(job.report) ? job.report : null;
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
                     status.setText("任务已中断");
@@ -383,8 +407,8 @@ public final class Workbench {
                     status.setForeground(ERROR);
                     Throwable cause = error.getCause();
                     append("[错误] " + (cause.getMessage() == null ? cause : cause.getMessage()) + "\n");
-                    lastReport = Files.isRegularFile(job.report) ? job.report : null;
                 } finally {
+                    lastReport = publishedReport;
                     setBusy(false);
                 }
             }
@@ -452,7 +476,9 @@ public final class Workbench {
         JTextArea help = new JTextArea(
                 "1. 在项目页选择输入 JAR。输出留空时，工作台会在源文件旁生成 -native.jar。\n"
                 + "2. 可先打开 .properties 配置，再修改需要覆盖的选项。只有另存时才会写入配置文件。\n"
-                + "3. 使用检查方法生成报告。确认选择范围后点击构建 JAR。\n\n命令行用法\n");
+                + "3. 在“编译环境”中点选一个或多个目标平台，默认选中本机。\n"
+                + "4. 外置模式需同时分发 JAR 和同名 .native 目录。\n"
+                + "5. 使用检查方法生成报告。确认选择范围后点击开始构建。\n\n命令行用法\n");
         help.setEditable(false);
         help.setLineWrap(true);
         help.setWrapStyleWord(true);

@@ -1,6 +1,9 @@
 package dev.jnz.pack;
 
+import dev.jnz.JarLayout;
+import dev.jnz.protect.BytecodePass;
 import dev.jnz.protect.LiteralMask;
+import dev.jnz.protect.ProtectionStats;
 import dev.jnz.runtime.DigestCodec;
 import dev.jnz.runtime.ModuleFormat;
 import dev.jnz.runtime.ResourceLimits;
@@ -22,16 +25,24 @@ public final class Bundle {
 
     /** 一次构建中所有目标平台共享同一组 JVM/JNI ABI 名称。 */
     public static final class Layout {
-        private final SecureRandom random = new SecureRandom();
+        final SecureRandom random = new SecureRandom();
+        public final ProtectionStats loaderStats = new ProtectionStats();
         final long seedLeft = random.nextLong(), seedRight = random.nextLong();
-        final String resourceRoot = ResourceNamespace.derive(seedLeft, seedRight);
+        final String classRoot, resourceRoot;
+        final Set<BytecodePass> loaderPasses;
+        final String loaderFlow, loaderCipher;
         private final Set<String> metadata = new TreeSet<>();
         private final Set<String> names = new HashSet<>();
         private final Map<Integer, Group> groups = new HashMap<>();
         private final Map<String, String> templates = new LinkedHashMap<>();
         private final String bootstrapMethod, literalBootstrap, literalDecode;
 
-        private Layout() {
+        private Layout(JarLayout jar, String profile, String flow, String cipher) {
+            loaderPasses = BytecodePass.parse(profile);
+            loaderFlow = flow;
+            loaderCipher = cipher;
+            classRoot = jar.classRoot;
+            resourceRoot = classRoot + ResourceNamespace.derive(seedLeft, seedRight);
             for (String original : RuntimeObfuscator.TEMPLATES) templates.put(original, RUNTIME + name('R'));
             bootstrapMethod = name('m');
             literalBootstrap = name('m');
@@ -86,13 +97,25 @@ public final class Bundle {
     }
 
     public static Layout plan() {
-        return new Layout();
+        return plan(JarLayout.PLAIN);
+    }
+
+    public static Layout plan(JarLayout jar) {
+        return plan(jar, "strong", "strong", "mixed");
+    }
+
+    public static Layout plan(JarLayout jar, String profile, String flow, String cipher) {
+        return new Layout(jar, profile, flow, cipher);
     }
 
     public static void addRuntime(Map<String, byte[]> entries, Layout layout) throws IOException {
+        addRuntime(entries, layout, false);
+    }
+
+    public static void addRuntime(Map<String, byte[]> entries, Layout layout, boolean checkJar) throws IOException {
         byte[] catalog = buildCatalog(entries, layout);
         put(entries, layout.resourceRoot + ResourcePaths.catalog(), catalog);
-        RuntimeObfuscator.emit(entries, layout, DigestCodec.hex(DigestCodec.hash(catalog)));
+        RuntimeObfuscator.emit(entries, layout, DigestCodec.hex(DigestCodec.hash(catalog)), checkJar);
     }
 
     private static byte[] buildCatalog(Map<String, byte[]> entries, Layout layout) throws IOException {
@@ -118,13 +141,13 @@ public final class Bundle {
         int flags = Opcodes.ACC_STATIC | Opcodes.ACC_NATIVE;
         writer.visitMethod(flags, group.registerMethod(), "(Ljava/lang/Class;I)V", null, null).visitEnd();
         writer.visitEnd();
-        put(entries, group.owner() + ".class", writer.toByteArray());
+        put(entries, layout.classRoot + group.owner() + ".class", writer.toByteArray());
         ByteArrayOutputStream binding = new ByteArrayOutputStream();
         DataOutputStream entry = new DataOutputStream(binding);
         int seed = layout.seed();
         entry.writeInt(seed);
         String name = group.owner().substring(RUNTIME.length());
-        entry.writeUTF(LiteralMask.encode(name + '|' + group.registerMethod(), seed));
+        entry.writeUTF(LiteralMask.encode(name + '|' + group.registerMethod(), seed, layout.random, "mixed"));
         putMetadata(entries, layout, ResourcePaths.groupRoute(groupId), binding.toByteArray());
         for (Map.Entry<Integer, String> route : classes.entrySet()) {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -174,6 +197,20 @@ public final class Bundle {
         out.write(digest.digest());
         out.write(stored.digest());
         putMetadata(entries, layout, ResourcePaths.moduleIndex(target, groupId), bytes.toByteArray());
+    }
+
+    public static String addExternal(Map<String, byte[]> entries, Layout layout, String target, int groupId,
+                                     Path library) throws IOException {
+        long length = Files.size(library);
+        if (length < 1 || length > ResourceLimits.MODULE_BYTES) throw new IOException("动态库长度超限 " + library);
+        byte[] digest = DigestCodec.hash(library);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeInt(ModuleFormat.EXTERNAL_MAGIC);
+        out.writeLong(length);
+        out.write(digest);
+        putMetadata(entries, layout, ResourcePaths.moduleIndex(target, groupId), bytes.toByteArray());
+        return ResourcePaths.external(target, groupId, digest);
     }
 
     private static void putMetadata(Map<String, byte[]> entries, Layout layout, String path, byte[] data) throws IOException {

@@ -12,13 +12,16 @@ final class RustDirectSource {
     private static final String TAB = "                ";
     private static final String[] COMPARE = {" == ", " != ", " < ", " >= ", " > ", " <= "};
     private final StringBuilder out;
+    private final DirectConstants constants = new DirectConstants();
 
     private RustDirectSource(StringBuilder out) {
         this.out = out;
     }
 
-    static void emit(StringBuilder out, Program program) {
-        new RustDirectSource(out).method(program);
+    static DirectConstants emit(StringBuilder out, Program program) {
+        RustDirectSource source = new RustDirectSource(out);
+        source.method(program);
+        return source.constants;
     }
 
     private void method(Program program) {
@@ -41,21 +44,21 @@ final class RustDirectSource {
     }
 
     private void instruction(int op, int x, int y) {
+        int slot = constants.slot(op, x, y);
+        if (slot >= 0) {
+            String value = "vm.constant(" + slot + ")?";
+            if (op == IINC) line("vm.increment(" + x + ", " + value + " as i32)?;");
+            else push(value);
+            return;
+        }
         switch (op) {
             case NOP: return;
             case ACONST_NULL: push("0"); return;
-            case BIPUSH: push(x + "i32 as u32 as u64"); return;
-            case FCONST_0: push("0x" + Integer.toHexString(x) + "_u64"); return;
-            case LCONST_0: push((((long)y << 32) | (x & 0xffff_ffffL)) + "i64 as u64"); return;
-            case DCONST_0: push("0x" + Long.toHexString(((long)y << 32) | (x & 0xffff_ffffL)) + "_u64"); return;
             case ILOAD: case LLOAD: case FLOAD: case DLOAD: case ALOAD:
                 line("vm.load(" + x + ")?;");
                 return;
             case ISTORE: case LSTORE: case FSTORE: case DSTORE: case ASTORE:
                 line("vm.store(" + x + ")?;");
-                return;
-            case IINC:
-                line("vm.increment(" + x + ", " + y + ")?;");
                 return;
             case POP:
                 line("vm.pop()?;");

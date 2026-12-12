@@ -61,7 +61,7 @@ public final class Linkage {
         return new Linkage(mode, name, descriptor, null, output, inputs);
     }
 
-    private static Linkage symbolic(int opcode, String owner, String name, String descriptor, Type output, Type... inputs) {
+    static Linkage symbolic(int opcode, String owner, String name, String descriptor, Type output, Type... inputs) {
         return new Linkage(opcode == NEW ? SYMBOLIC_NEW : SYMBOLIC, name, descriptor, null, output, owner, opcode, inputs);
     }
 
@@ -90,19 +90,24 @@ public final class Linkage {
         }
         if (instruction instanceof MethodInsnNode) {
             MethodInsnNode method = (MethodInsnNode) instruction;
-            if (isContextSensitive(method)) return null;
+            boolean callerBridge = needsCallerBridge(method);
+            if (!callerBridge && isContextSensitive(method)) return null;
             Type[] params = Type.getArgumentTypes(method.desc);
             Type result = Type.getReturnType(method.desc);
             boolean direct = members.method(method, params);
-            if (op == INVOKESTATIC) return direct ? nativeOperation(op, method.name, method.desc, result, params)
-                    : symbolic(op, method.owner, method.name, method.desc, result, params);
+            if (op == INVOKESTATIC) {
+                if (callerBridge) return new Linkage(name, instruction, result, params);
+                return direct ? nativeOperation(op, method.name, method.desc, result, params)
+                        : symbolic(op, method.owner, method.name, method.desc, result, params);
+            }
             Type[] inputs = new Type[params.length + 1];
             boolean constructor = op == INVOKESPECIAL && method.name.equals("<init>");
             inputs[0] = Type.getObjectType(op == INVOKESPECIAL ? caller : method.owner);
             System.arraycopy(params, 0, inputs, 1, params.length);
             if (constructor) return new Linkage(CONSTRUCT, method.owner, method.desc, null, NONE, inputs);
             if (direct) return nativeOperation(op, method.name, method.desc, result, inputs);
-            if (method.owner.startsWith("java/lang/invoke/")) return new Linkage(name, instruction, result, inputs);
+            if (callerBridge || isPolymorphic(method))
+                return new Linkage(name, instruction, result, inputs);
             return symbolic(op, method.owner, method.name, method.desc, result, inputs);
         }
         if (op == NEW) return symbolic(NEW, ((TypeInsnNode) instruction).desc, "new", "()V", Type.getType(Class.class));
@@ -149,16 +154,173 @@ public final class Linkage {
         return symbolic(LDC, owner, "class", type.getDescriptor(), type);
     }
 
+    // Keep the application class as the immediate JVM caller for module/resource checks.
+    private static boolean needsCallerBridge(MethodInsnNode method) {
+        if (method.getOpcode() == INVOKESTATIC) {
+            return (method.owner.equals("java/lang/invoke/MethodHandles") && method.name.equals("lookup"))
+                    || (method.owner.equals("java/lang/Class") && method.name.equals("forName"));
+        }
+        if (method.getOpcode() == INVOKEVIRTUAL && method.owner.equals("java/lang/reflect/Method")
+                && method.name.equals("invoke")) return true;
+        if (method.getOpcode() != INVOKEVIRTUAL || !method.owner.equals("java/lang/Class")) return false;
+        switch (method.name) {
+            case "getMethod": case "getDeclaredMethod": case "getConstructor": case "getDeclaredConstructor":
+            case "getField": case "getDeclaredField": case "getClassLoader":
+            case "getResource": case "getResourceAsStream":
+            case "getDeclaringClass": case "getEnclosingClass": case "getEnclosingMethod":
+            case "getEnclosingConstructor": case "getNestHost": case "getNestMembers":
+            case "isNestmateOf": case "getPermittedSubclasses": return true;
+            default: return false;
+        }
+    }
+
     private static boolean isContextSensitive(MethodInsnNode method) {
+        if (isPolymorphic(method)) return false;
+        if (method.getOpcode() == INVOKESPECIAL && method.name.equals("<init>")
+                && (method.owner.equals("java/lang/invoke/ConstantCallSite")
+                || method.owner.equals("java/lang/invoke/MutableCallSite")
+                || method.owner.equals("java/lang/invoke/VolatileCallSite"))) return false;
+        if (method.getOpcode() == INVOKESTATIC) {
+            // Array and modifier operations depend on their explicit arguments only.
+            if (method.owner.equals("java/lang/reflect/Array") || method.owner.equals("java/lang/reflect/Modifier"))
+                return false;
+            if (method.owner.equals("java/lang/invoke/MethodType")) {
+                return !method.name.equals("methodType") && !method.name.equals("genericMethodType")
+                        && !method.name.equals("fromMethodDescriptorString");
+            }
+            if (method.owner.equals("java/lang/invoke/MethodHandles")) {
+                switch (method.name) {
+                    case "identity": case "constant": case "zero": case "empty":
+                    case "arrayConstructor": case "arrayLength": case "arrayElementGetter":
+                    case "arrayElementSetter": case "arrayElementVarHandle":
+                    case "insertArguments": case "dropArguments": case "dropArgumentsToMatch":
+                    case "permuteArguments": case "filterArguments": case "filterReturnValue":
+                    case "collectArguments": case "foldArguments": case "explicitCastArguments":
+                    case "guardWithTest": case "catchException": case "throwException": case "tryFinally":
+                    case "loop": case "countedLoop": case "iteratedLoop": case "whileLoop": case "doWhileLoop":
+                    case "tableSwitch": case "dropReturn": return false;
+                    default: return true;
+                }
+            }
+        }
+        if (method.getOpcode() == INVOKEVIRTUAL || method.getOpcode() == INVOKEINTERFACE) {
+            if (isMetadataQuery(method.owner, method.name)) return false;
+        }
         if (method.getOpcode() == INVOKEVIRTUAL) {
-            if (method.owner.equals("java/lang/invoke/MethodHandle")
-                    && (method.name.equals("invokeExact") || method.name.equals("invoke"))) return false;
-            if (method.owner.equals("java/lang/invoke/VarHandle") && isVarHandleAccess(method.name)) return false;
+            if (method.owner.equals("java/lang/invoke/SerializedLambda")) {
+                switch (method.name) {
+                    case "getCapturingClass": case "getFunctionalInterfaceClass":
+                    case "getFunctionalInterfaceMethodName": case "getFunctionalInterfaceMethodSignature":
+                    case "getImplClass": case "getImplMethodName": case "getImplMethodSignature":
+                    case "getImplMethodKind": case "getInstantiatedMethodType":
+                    case "getCapturedArgCount": case "getCapturedArg": return false;
+                    default: return true;
+                }
+            }
+            if (method.owner.equals("java/lang/reflect/InvocationTargetException")
+                    && (method.name.equals("getCause") || method.name.equals("getTargetException"))) return false;
+            if (method.owner.equals("java/lang/invoke/MethodHandles$Lookup")) {
+                switch (method.name) {
+                    case "lookupClass": case "lookupModes": case "findStatic": case "findVirtual":
+                    case "findConstructor": case "findGetter": case "findStaticGetter": return false;
+                    default: return true;
+                }
+            }
+            if (method.owner.equals("java/lang/Class")) {
+                switch (method.name) {
+                    case "getName": case "getSimpleName": case "getCanonicalName": case "getTypeName":
+                    case "isArray": case "isInterface": case "isPrimitive": case "isEnum":
+                    case "isAnnotation": case "isSynthetic": case "isInstance": case "isAssignableFrom":
+                    case "getComponentType": case "getSuperclass": case "getInterfaces":
+                    case "getModifiers": case "cast": case "asSubclass":
+                    case "isRecord": case "isSealed": case "isHidden": case "getPackageName":
+                    case "getEnumConstants": case "isAnonymousClass": case "isLocalClass":
+                    case "isMemberClass": case "descriptorString": case "arrayType": case "componentType":
+                    case "getGenericSuperclass": case "getGenericInterfaces": case "getTypeParameters":
+                    case "getAnnotatedSuperclass": case "getAnnotatedInterfaces": case "toGenericString":
+                    case "getRecordComponents": case "getModule": case "describeConstable":
+                    case "desiredAssertionStatus": case "getPackage": case "toString":
+                        return false;
+                    default: return true;
+                }
+            }
+            if (method.owner.equals("java/lang/invoke/MethodType")) {
+                switch (method.name) {
+                    case "parameterCount": case "parameterType": case "parameterArray": case "parameterList":
+                    case "returnType": case "changeReturnType": case "changeParameterType":
+                    case "hasPrimitives": case "hasWrappers": case "toMethodDescriptorString":
+                    case "appendParameterTypes": case "insertParameterTypes": case "dropParameterTypes":
+                    case "lastParameterType": case "erase": case "generic": case "wrap": case "unwrap":
+                    case "descriptorString": case "describeConstable": case "equals": case "hashCode": case "toString":
+                        return false;
+                    default: return true;
+                }
+            }
+            if (method.owner.equals("java/lang/invoke/MethodHandle")) {
+                switch (method.name) {
+                    case "type": case "isVarargsCollector": case "asFixedArity": case "asType":
+                    case "asCollector": case "asSpreader": case "asVarargsCollector": case "bindTo":
+                    case "withVarargs": case "invokeWithArguments": return false;
+                    default: return true;
+                }
+            }
+            if (method.owner.equals("java/lang/invoke/VarHandle")) {
+                switch (method.name) {
+                    case "varType": case "coordinateTypes": case "accessModeType": case "isAccessModeSupported":
+                    case "hasInvokeExactBehavior": case "withInvokeExactBehavior": case "withInvokeBehavior":
+                        return false;
+                    default: return true;
+                }
+            }
         }
         // JNI adds one native frame and this gateway adds a Java frame; keep known stack-sensitive calls in Java.
         return method.owner.startsWith("java/lang/invoke/") || method.owner.startsWith("java/lang/reflect/")
                 || method.owner.equals("java/lang/Class") || method.owner.equals("java/lang/ClassLoader")
                 || method.owner.startsWith("jdk/internal/reflect/") || method.owner.startsWith("sun/reflect/");
+    }
+
+    private static boolean isPolymorphic(MethodInsnNode method) {
+        if (method.getOpcode() != INVOKEVIRTUAL) return false;
+        if (method.owner.equals("java/lang/invoke/MethodHandle"))
+            return method.name.equals("invoke") || method.name.equals("invokeExact");
+        return method.owner.equals("java/lang/invoke/VarHandle") && isVarHandleAccess(method.name);
+    }
+
+    /** 这些查询只读公开的类型信息，不改变反射对象的访问权限。 */
+    private static boolean isMetadataQuery(String owner, String name) {
+        if (!owner.equals("java/lang/Class") && !owner.startsWith("java/lang/reflect/")) return false;
+        switch (name) {
+            case "getAnnotation": case "getAnnotations": case "getAnnotationsByType":
+            case "getDeclaredAnnotation": case "getDeclaredAnnotations": case "getDeclaredAnnotationsByType":
+            case "isAnnotationPresent": return true;
+            default: break;
+        }
+        if (owner.equals("java/lang/Class")) return false;
+        switch (owner) {
+            case "java/lang/reflect/Type": case "java/lang/reflect/ParameterizedType":
+            case "java/lang/reflect/TypeVariable": case "java/lang/reflect/WildcardType":
+            case "java/lang/reflect/GenericArrayType": case "java/lang/reflect/GenericDeclaration":
+            case "java/lang/reflect/AnnotatedType": case "java/lang/reflect/AnnotatedArrayType":
+            case "java/lang/reflect/AnnotatedParameterizedType": case "java/lang/reflect/AnnotatedTypeVariable":
+            case "java/lang/reflect/AnnotatedWildcardType":
+                return name.startsWith("get") || name.equals("toString");
+            case "java/lang/reflect/Member": case "java/lang/reflect/Method": case "java/lang/reflect/Constructor":
+            case "java/lang/reflect/Parameter": case "java/lang/reflect/Field": case "java/lang/reflect/Executable":
+            case "java/lang/reflect/RecordComponent":
+                switch (name) {
+                    case "getName": case "getModifiers": case "getType": case "getGenericType":
+                    case "getAnnotatedType": case "getDeclaringClass": case "getDeclaringRecord":
+                    case "getReturnType": case "getGenericReturnType": case "getAnnotatedReturnType":
+                    case "getParameterCount": case "getParameterTypes": case "getGenericParameterTypes":
+                    case "getParameters": case "getParameterAnnotations": case "getAnnotatedParameterTypes":
+                    case "getExceptionTypes": case "getGenericExceptionTypes": case "getTypeParameters":
+                    case "isSynthetic": case "isBridge": case "isVarArgs": case "isDefault":
+                    case "isEnumConstant": case "isImplicit": case "isNamePresent":
+                    case "toGenericString": case "toString": return true;
+                    default: return false;
+                }
+            default: return false;
+        }
     }
 
     /** VarHandle 探测和更新使用调用点描述符，交给同一个 JVM 符号指令链接。 */

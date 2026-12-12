@@ -10,10 +10,10 @@ import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.RecordComponentNode;
 
 /** New pools discard unreachable symbols. Preserve indices where ASM cannot prove that it is safe. */
-final class ConstantPoolSafety {
+public final class ConstantPoolSafety {
     private ConstantPoolSafety() {}
 
-    static boolean canRebuild(ClassReader reader, ClassNode owner) {
+    public static boolean canRebuild(ClassReader reader, ClassNode owner) {
         if (owner.attrs != null && !owner.attrs.isEmpty()) return false;
         for (FieldNode field : owner.fields)
             if (field.attrs != null && !field.attrs.isEmpty()) return false;

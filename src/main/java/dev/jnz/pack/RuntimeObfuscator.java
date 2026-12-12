@@ -1,7 +1,14 @@
 package dev.jnz.pack;
 
 import dev.jnz.protect.FlowMask;
+import dev.jnz.protect.ClassMask;
+import org.objectweb.asm.tree.ClassNode;
 import dev.jnz.protect.LiteralMask;
+import dev.jnz.protect.InstructionMask;
+import org.objectweb.asm.Handle;
+import dev.jnz.runtime.DigestCodec;
+import java.security.MessageDigest;
+import java.util.TreeMap;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
@@ -26,7 +33,9 @@ final class RuntimeObfuscator {
     private static final String CODEC = Bundle.RUNTIME + "StringMask";
     private static final String NAMESPACE = Bundle.RUNTIME + "ResourceNamespace";
     private static final String MANIFEST = Bundle.RUNTIME + "ManifestRoot";
-    private static final String REVEAL = "(Ljava/lang/String;I)Ljava/lang/String;";
+    private static final Handle LINK = new Handle(Opcodes.H_INVOKESTATIC, LITERAL_SITE, "link",
+            "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;"
+                    + "Ljava/lang/String;I)Ljava/lang/invoke/CallSite;", false);
     static final List<String> TEMPLATES = templateNames();
 
     private RuntimeObfuscator() {}
@@ -34,18 +43,19 @@ final class RuntimeObfuscator {
     private static List<String> templateNames() {
         List<String> templates = new java.util.ArrayList<>(Arrays.asList(
                 "Bootstrap", "BindingCache", "PackedResources", "NativeBridge", "PlatformTarget",
-                "ModuleIndex", "NativeLibrary", "StringMask", "LiteralSite",
+                "ModuleIndex", "NativeLibrary", "StringMask", "ChaChaStream", "LiteralSite",
                 "ResourceNamespace", "ResourcePaths", "ModuleName", "BinaryStream",
-                "DigestCodec", "ManifestRoot", "CatalogRecord", "CatalogReader", "MetadataCatalog",
+                "DigestCodec", "JarIntegrity", "CatalogRecord", "CatalogReader", "MetadataCatalog",
                 "ClassRoute", "GroupRoute", "BridgeNames", "BridgeResolver", "BindingFailure",
                 "HostCpu", "HostSystem", "LinuxAbi", "TempWorkspace", "ModuleBudget",
                 "ModuleSource", "ModuleTransfer", "ChunkFrame", "DecodedChunk", "ChunkInflater",
-                "LoadedGroup", "StagingCleanup", "SymbolicLinks"));
+                "LoadedGroup", "StagingCleanup", "SymbolicLinks", "ManifestRoot"));
         templates.replaceAll(name -> Bundle.RUNTIME + name);
         return Collections.unmodifiableList(templates);
     }
 
-    static void emit(Map<String, byte[]> entries, Bundle.Layout layout, String catalogDigest) throws IOException {
+    static void emit(Map<String, byte[]> entries, Bundle.Layout layout, String catalogDigest, boolean checkJar)
+            throws IOException {
         Map<String, String> templates = layout.templates();
         Map<String, ClassReader> classes = new HashMap<>();
         Map<String, String> methods = new HashMap<>();
@@ -92,12 +102,31 @@ final class RuntimeObfuscator {
             ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
             ClassVisitor remapper = new ClassRemapper(writer, remap);
             ClassVisitor flow = new FlowVisitor(remapper, layout);
-            ClassVisitor output = original.equals(CODEC) ? flow : new LiteralVisitor(flow, layout);
-            if (original.equals(NAMESPACE) || original.equals(MANIFEST))
-                output = new BuildConstantsVisitor(output, original, layout, catalogDigest);
-            classes.get(original).accept(output, ClassReader.SKIP_DEBUG | ClassReader.EXPAND_FRAMES);
-            Bundle.put(entries, templates.get(original) + ".class", writer.toByteArray());
+            ClassVisitor output = original.equals(CODEC) || "off".equals(layout.loaderCipher)
+                    ? flow : new LiteralVisitor(flow, layout);
+            if (original.equals(NAMESPACE) || original.equals(MANIFEST)) {
+                // 根摘要所在的类最后生成，避免把摘要自身作为输入。
+                String record = original.equals(MANIFEST) && checkJar ? jarRecord(entries) : "";
+                output = new BuildConstantsVisitor(output, original, layout, catalogDigest, record);
+            }
+            ClassNode template = new ClassNode(Opcodes.ASM9);
+            classes.get(original).accept(template, ClassReader.EXPAND_FRAMES);
+            ClassMask.apply(template, method -> true, layout::seed, layout.loaderPasses, layout.loaderStats);
+            template.accept(output);
+            Bundle.put(entries, layout.classRoot + templates.get(original) + ".class", writer.toByteArray());
         }
+    }
+
+    private static String jarRecord(Map<String, byte[]> entries) {
+        MessageDigest digest = DigestCodec.sha256();
+        long total = 0;
+        for (Map.Entry<String, byte[]> entry : new TreeMap<>(entries).entrySet()) {
+            byte[] value = entry.getValue();
+            DigestCodec.entryHeader(digest, entry.getKey(), value.length);
+            digest.update(value);
+            total += value.length;
+        }
+        return entries.size() + ":" + total + ":" + DigestCodec.hex(digest.digest());
     }
 
     private static ClassReader readTemplate(String name) throws IOException {
@@ -112,14 +141,15 @@ final class RuntimeObfuscator {
     }
 
     private static final class BuildConstantsVisitor extends ClassVisitor {
-        private final String owner, catalogDigest;
+        private final String owner, catalogDigest, jarRecord;
         private final Bundle.Layout layout;
 
-        BuildConstantsVisitor(ClassVisitor output, String owner, Bundle.Layout layout, String catalogDigest) {
+        BuildConstantsVisitor(ClassVisitor output, String owner, Bundle.Layout layout, String catalogDigest, String jarRecord) {
             super(Opcodes.ASM9, output);
             this.owner = owner;
             this.layout = layout;
             this.catalogDigest = catalogDigest;
+            this.jarRecord = jarRecord;
         }
 
         @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
@@ -131,6 +161,10 @@ final class RuntimeObfuscator {
                         else if (name.equals("right")) value = layout.seedRight;
                     } else if (owner.equals(MANIFEST) && name.equals("encoded") && "JN3_CATALOG_DIGEST".equals(value)) {
                         value = catalogDigest;
+                    } else if (owner.equals(MANIFEST) && name.equals("jarRecord") && "JN3_JAR_RECORD".equals(value)) {
+                        value = jarRecord;
+                    } else if (owner.equals(MANIFEST) && name.equals("classRoot") && "JN3_CLASS_ROOT".equals(value)) {
+                        value = layout.classRoot;
                     }
                     super.visitLdcInsn(value);
                 }
@@ -156,9 +190,10 @@ final class RuntimeObfuscator {
                         return;
                     }
                     int seed = layout.seed();
-                    super.visitLdcInsn(LiteralMask.encode((String) value, seed));
-                    super.visitLdcInsn(seed);
-                    super.visitMethodInsn(Opcodes.INVOKESTATIC, CODEC, "reveal", REVEAL, false);
+                    String masked = LiteralMask.encode((String) value, seed, layout.random, layout.loaderCipher);
+                    super.visitInvokeDynamicInsn(layout.name('s'), "()Ljava/lang/String;", LINK, masked, seed);
+                    layout.loaderStats.literal(layout.loaderCipher);
+                    layout.loaderStats.dynamicSites++;
                 }
             };
         }
@@ -177,7 +212,11 @@ final class RuntimeObfuscator {
             MethodVisitor target = super.visitMethod(access, name, descriptor, signature, exceptions);
             return new MethodNode(Opcodes.ASM9, access, name, descriptor, signature, exceptions) {
                 @Override public void visitEnd() {
-                    FlowMask.apply(this, layout::seed, "strong");
+                    if ("strong".equals(layout.loaderFlow)) layout.loaderStats.sharedReturns += FlowMask.shareReturns(this);
+                    InstructionMask.apply(this, layout::seed, layout.loaderStats, layout.loaderPasses);
+                    FlowMask.Result flow = FlowMask.apply(this, layout::seed, layout.loaderFlow);
+                    layout.loaderStats.jumps += flow.edges;
+                    layout.loaderStats.dispatchers += flow.dispatchers;
                     accept(target);
                 }
             };

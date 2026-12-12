@@ -6,9 +6,13 @@ import dev.jnz.frontend.Frontend;
 import dev.jnz.frontend.Program;
 import dev.jnz.frontend.MethodSelector;
 import dev.jnz.frontend.PreObfuscator;
+import dev.jnz.frontend.transform.Pipeline;
+import dev.jnz.frontend.transform.Transform;
 import dev.jnz.gui.Workbench;
 import dev.jnz.pack.Bundle;
+import dev.jnz.protect.BytecodePass;
 import dev.jnz.runtime.Bootstrap;
+import dev.jnz.runtime.ArtifactVerifier;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -26,6 +30,20 @@ public final class Main {
     }
 
     public static void execute(String[] args, Consumer<String> log) throws Exception {
+        execute(args, log, (methods, initializers, skipped) -> {});
+    }
+
+    public interface InspectionListener {
+        void inspected(int methods, int initializers, int skipped);
+        default void reportPublished(Path file) {}
+    }
+
+    private static void publishReport(Path file, byte[] json, InspectionListener listener) throws IOException {
+        Archive.publish(file, out -> out.write(json));
+        listener.reportPublished(file);
+    }
+
+    public static void execute(String[] args, Consumer<String> log, InspectionListener listener) throws Exception {
         if (CliInfo.isVersion(args)) {
             log.accept("J2Rust " + CliInfo.VERSION);
             return;
@@ -35,50 +53,86 @@ public final class Main {
             log.accept(CliInfo.help(help));
             return;
         }
-        if (args[0].equals("gui")) { Workbench.open(); return; }
+        if (args.length == 0 || args[0].equals("gui")) { Workbench.open(); return; }
         Options opt = new Options(args);
+        if (opt.command.equals("verify")) {
+            ArtifactVerifier.verify(opt.path("input"), opt.get("sha256", ""), log);
+            return;
+        }
         boolean emit = opt.command.equals("emit-rust");
-        boolean build = opt.command.equals("build") || emit;
+        boolean standalone = opt.command.equals("obfuscate");
+        boolean build = opt.command.equals("build") || emit || standalone;
+        boolean external = opt.command.equals("build") && opt.get("native-output", "embedded").equals("external");
         Path input = opt.path("input");
         Path output = build ? opt.path("output") : null;
         Path beside = build ? output : input;
+        Path libraries = beside.resolveSibling(beside.getFileName() + ".native");
         Path report = opt.has("report") ? opt.path("report")
                 : emit ? output.resolve("frontend.json")
                 : beside.resolveSibling(beside.getFileName() + ".reports").resolve("frontend-skips.json");
         requireDifferent(input, report);
+        if (Files.isDirectory(report)) throw new IOException("报告路径必须是文件 " + report);
         if (build) {
             requireDifferent(input, output);
             requireDifferent(output, report);
+            if (!emit && Files.isDirectory(output)) throw new IOException("输出 JAR 不能是目录 " + output);
+            if (external && (input.startsWith(libraries) || report.startsWith(libraries)
+                    || Files.exists(libraries) && !Files.isDirectory(libraries)))
+                throw new IOException("外置动态库需要独立的目录 " + libraries);
         }
-        Map<String,byte[]> entries = Archive.read(input);
+        Archive archive = Archive.read(input);
+        Map<String,byte[]> entries = archive.entries;
         if (build) Archive.checkWritable(entries);
-        Bundle.Layout layout = Bundle.plan();
-        LaunchEntry launch = LaunchEntry.inspect(entries, opt.get("main-class", null));
+        JarLayout jar = JarLayout.detect(entries);
+        if (jar == JarLayout.SPRING_BOOT) {
+            log.accept("识别到 Spring Boot JAR，仅处理 " + jar.classRoot + " 下的应用类。");
+            // JarLauncher 通过这个目录条目建立应用类路径。
+            entries.putIfAbsent(jar.classRoot, new byte[0]);
+        }
+        String mode = opt.get("pre-obfuscation", "full");
+        Set<Transform> requestedTransforms = Transform.parse(opt.get("transforms", "off"));
+        if (standalone && requestedTransforms.isEmpty()) throw new IllegalArgumentException("obfuscate 请用 --transforms 指定处理项");
         String include = opt.get("include", "*");
-        if (launch != null) include = launch.include(include);
         String exclude = opt.get("exclude", "");
+        LaunchEntry launch = standalone ? null : LaunchEntry.inspect(entries, opt.get("main-class", null));
+        if (launch != null) include = launch.include(include);
+        Map<String,Integer> transforms = "full".equals(mode)
+                ? Pipeline.apply(entries, include, exclude, requestedTransforms) : Collections.emptyMap();
+        if (!transforms.isEmpty()) log.accept("扩展混淆命中 " + transforms);
+        if (standalone) {
+            archive.writeJar(output);
+            String json = "{\n  \"status\": \"obfuscated\",\n  \"transforms\": " + Report.transforms(transforms) + "\n}\n";
+            publishReport(report, json.getBytes(java.nio.charset.StandardCharsets.UTF_8), listener);
+            log.accept("已写入 " + output);
+            return;
+        }
+        Bundle.Layout layout = Bundle.plan(jar, opt.get("loader-bytecode-profile", "strong"),
+                opt.get("loader-flow-profile", "strong"), opt.get("loader-string-cipher", "mixed"));
         boolean rejectJavaBridges = opt.get("java-bridges", "allow").equals("reject");
         PreObfuscator.Stats pre = new PreObfuscator.Stats();
-        String mode = opt.get("pre-obfuscation", "full");
         if (mode.equals("full")) pre = PreObfuscator.apply(entries, include, exclude, layout,
-                opt.get("flow-profile", "balanced"), opt.get("string-cipher", rejectJavaBridges ? "off" : "aes"),
-                (owner, method) -> launch != null && launch.required && launch.matches(owner, method.name, method.desc));
+                opt.get("flow-profile", "strong"), opt.get("string-cipher", rejectJavaBridges ? "off" : "mixed"),
+                (owner, method) -> launch != null && launch.required && launch.matches(owner, method.name, method.desc),
+                BytecodePass.parse(opt.get("bytecode-profile", "strong")));
         else if (!mode.equals("off")) throw new IllegalArgumentException("--pre-obfuscation 使用 full 或 off");
-        log.accept("预混淆 AES " + pre.aesLiterals + " 项、XOR " + pre.xorLiterals
-                + " 项，" + pre.dynamicSites + " 个字面量调用点，" + pre.jumps + " 条跳边进入 "
-                + pre.dispatchers + " 个分发块。");
+        pre.transforms = transforms;
+        log.accept(summary("应用预混淆", pre));
+        if (pre.oversizedMethods > 0)
+            log.accept("有 " + pre.oversizedMethods + " 个方法预处理后可能超出 JVM 长度限制，按原字节码继续转换。");
         Frontend.Result result;
         try {
             result = Frontend.transform(entries, include, exclude, opt.strict,
                     layout.bootstrapOwner(), layout.bootstrapMethod(), rejectJavaBridges,
                     layout.literalOwner(), layout.literalBootstrap());
         } catch (Frontend.StrictFailure failure) {
+            listener.inspected(0, 0, failure.skips.size());
             byte[] json = Report.render("strict-rejected", Collections.<Program>emptyList(), failure.skips,
                     Collections.<Integer>emptySet(), Collections.<Frontend.Initializer>emptyList(), pre,
                     0, 0, "", 0, 0, launch);
-            Archive.publish(report, out -> out.write(json));
+            publishReport(report, json, listener);
             throw new IOException("严格模式拒绝 " + failure.skips.size() + " 项。报告 " + report, failure);
         }
+        listener.inspected(result.programs.size() - result.initializers.size(), result.initializers.size(), result.skips.size());
         if (launch != null) {
             log.accept("主入口 " + launch.binaryName + "，" + (launch.converted(result.programs)
                     ? "已转换，" + launch.javaBridges(result.programs) + " 个 JVM 链接桥。" : "未转换。"));
@@ -89,7 +143,7 @@ public final class Main {
                 byte[] json = Report.render("entry-rejected", result.programs, result.skips,
                         Collections.<Integer>emptySet(), result.initializers, pre, 0, 0, "",
                         result.compactedPools, result.preservedPools, launch);
-                Archive.publish(report, out -> out.write(json));
+                publishReport(report, json, listener);
                 throw new IOException(error.getMessage() + "。报告 " + report, error);
             }
         }
@@ -101,12 +155,12 @@ public final class Main {
         if (!build || result.programs.isEmpty()) {
             byte[] json = Report.render("inspected", result.programs, result.skips, Collections.<Integer>emptySet(),
                     result.initializers, pre, 0, 0, "", result.compactedPools, result.preservedPools, launch);
-            Archive.publish(report, out -> out.write(json));
+            publishReport(report, json, listener);
             log.accept("报告 " + report);
             if (build) throw new IOException("没有符合条件且可转换的方法");
             return;
         }
-        int chunk = opt.size("shard-size", 1 << 20);
+        int chunk = external ? 0 : opt.size("shard-size", 1 << 20);
         int budget = opt.size("module-size", 1 << 20);
         String backend = opt.get("native-backend", "rust");
         if (!backend.equals("rust") && (!backend.equals("zig") || emit))
@@ -144,7 +198,7 @@ public final class Main {
         for (String target : opt.get("targets", "host").split(",", -1)) {
             target = target.trim();
             if (target.equals("host")) target = Bootstrap.hostTarget();
-            if (!target.matches("(x86_64|aarch64)-(windows-gnu|linux-gnu|linux-musl|macos)"))
+            if (!NativeCompiler.supportedTargets().contains(target))
                 throw new IllegalArgumentException("不支持的目标 " + target);
             targets.add(target);
         }
@@ -159,10 +213,11 @@ public final class Main {
         Files.createDirectories(workParent);
         Path work = Files.createTempDirectory(workParent, "run-");
         log.accept("生成源码与编译日志 " + work);
-        for (List<Program> group : groups) {
-            int groupId = group.get(0).id;
+        Map<Path, Path> externalFiles = new LinkedHashMap<>();
+        for (int groupId = 0; groupId < groups.size(); groupId++) {
+            List<Program> group = groups.get(groupId);
             Map<Integer, String> classes = new LinkedHashMap<>();
-            for (Program p : group) classes.putIfAbsent(p.classId, p.owner);
+            for (Program p : group) classes.putIfAbsent(p.classId, p.nativeOwner);
             Bundle.Group bridge = layout.group(groupId);
             if (emit) {
                 Path sources = RustCompiler.emit(group, work.resolve("group-" + groupId), direct,
@@ -180,26 +235,53 @@ public final class Main {
                         : NativeCompiler.compile(group, directory, target, zig, direct,
                                 bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod());
                 if (library.size() != 1) throw new IOException("模块产物数量异常 " + directory);
-                Bundle.addModule(entries, layout, target, groupId, library.get(0), chunk, opt.get("loader-codec", "auto"));
+                if (external) {
+                    String relative = Bundle.addExternal(entries, layout, target, groupId, library.get(0));
+                    externalFiles.put(libraries.resolve(relative), library.get(0));
+                } else {
+                    Bundle.addModule(entries, layout, target, groupId, library.get(0), chunk, opt.get("loader-codec", "auto"));
+                }
             }
         }
+        String integrity = opt.get("integrity", "module");
         if (!emit) {
-            Bundle.addRuntime(entries, layout);
-            Frontend.updateModulePackages(entries, layout.bootstrapOwner());
+            // 桥接类已写入，与 Bootstrap 同包。先完成模块描述符，再计算最终条目摘要。
+            Frontend.updateModulePackages(entries, layout.group(0).owner());
+            Bundle.addRuntime(entries, layout, integrity.equals("jar"));
+            log.accept(summary("Loader 混淆", layout.loaderStats));
+            log.accept("运行时完整性 " + integrity);
             log.accept("已注入并处理 " + layout.runtimeClassCount() + " 个 Loader 和 JNI 桥接类。");
         }
         byte[] json = Report.render(emit ? "rust-source" : "built", result.programs, result.skips, direct,
                 result.initializers, pre, groups.size(), emit ? 0 : layout.runtimeClassCount(), backend,
-                result.compactedPools, result.preservedPools, launch);
+                result.compactedPools, result.preservedPools, launch, externalFiles.keySet().stream()
+                        .map(path -> output.getParent().relativize(path).toString().replace(File.separatorChar, '/'))
+                        .collect(java.util.stream.Collectors.toList()), integrity, layout.loaderStats);
         // 报告单独交付，避免在分发 JAR 中附带完整的源码方法映射。
-        Archive.publish(report, out -> out.write(json));
         if (emit) {
+            publishReport(report, json, listener);
             log.accept("源码报告 " + report);
             return;
         }
-        Archive.writeJar(output, entries);
+        // Publish immutable, digest-named modules before atomically replacing the JAR.
+        for (Map.Entry<Path, Path> item : externalFiles.entrySet()) {
+            Archive.publish(item.getKey(), out -> Files.copy(item.getValue(), out));
+            log.accept("外置动态库 " + item.getKey());
+        }
+        archive.writeJar(output);
+        publishReport(report, json, listener);
         log.accept("输出 " + output + "（" + targets.size() + " 个平台，每平台 " + groups.size() + " 个模块）");
         log.accept("报告 " + report);
+    }
+
+    private static String summary(String scope, dev.jnz.protect.ProtectionStats stats) {
+        return scope + " 字符串 " + stats.literals + "（AES " + stats.aesLiterals + "、ChaCha20 "
+                + stats.chachaLiterals + "、XOR " + stats.xorLiterals + "），整数 " + stats.numbers
+                + "、算术 " + stats.arithmetic + "、位运算 " + stats.bitwise + "、自增 " + stats.increments
+                + "、比较 " + stats.comparisons + "、switch " + stats.switches
+                + "、局部槽 " + stats.localSlots + "、浮点 " + stats.floats + "、改名 " + stats.localNames
+                + "、调试信息 " + stats.debugEntries + "、方法重排 " + stats.shuffledMethods
+                + "、共享返回 " + stats.sharedReturns + "，" + stats.jumps + " 条跳边进入 " + stats.dispatchers + " 个分派块。";
     }
 
     private static void requireDifferent(Path a, Path b) throws IOException {

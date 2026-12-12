@@ -5,5 +5,7 @@ final class ManifestRoot {
     private ManifestRoot() {}
 
     static byte[] digest() { return DigestCodec.unhex(encoded()); }
+    static String jarRecord() { return "JN3_JAR_RECORD"; }
+    static String classRoot() { return "JN3_CLASS_ROOT"; }
     private static String encoded() { return "JN3_CATALOG_DIGEST"; }
 }

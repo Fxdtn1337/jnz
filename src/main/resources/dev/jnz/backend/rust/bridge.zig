@@ -23,6 +23,7 @@ const Program = extern struct {
     id: u32,
     locals: u32,
     stack: u32,
+    direct: u32,
     body: Bytes,
     links: Bytes,
     handlers: Bytes,
@@ -81,9 +82,12 @@ fn invoke(env: jni.Env, program: *const Program, args: []const u64, run: Run) !u
     if (args.len > program.locals) return error.InvalidCode;
     const body = program.body.slice();
     const table = program.handlers.slice();
-    if (body.len != 0 and !vm.isProgramBlob(body.len)) return error.InvalidCode;
+    switch (program.direct) {
+        0 => if (!vm.isProgramBlob(body.len)) return error.InvalidCode,
+        1 => if (table.len != 0 or !vm.isConstantBlob(body.len)) return error.InvalidCode,
+        else => return error.InvalidCode,
+    }
     if (table.len != 0 and (table.len < 44 or (table.len - 28) % 16 != 0)) return error.InvalidCode;
-    if (body.len == 0 and table.len != 0) return error.InvalidCode;
 
     var small_cells: [128]u64 = undefined;
     const cell_count = @as(usize, program.locals) + program.stack;
@@ -102,7 +106,11 @@ fn invoke(env: jni.Env, program: *const Program, args: []const u64, run: Run) !u
     std.mem.writeInt(u32, aad[0..4], program.id, .little);
     std.mem.writeInt(u32, aad[4..8], program.locals, .little);
     std.mem.writeInt(u32, aad[8..12], program.stack, .little);
-    try unseal(body, code, &aad, program.key);
+    if (program.direct == 1) {
+        try vm.openConstants(body, code, program.id, program.locals, program.stack, program.key);
+    } else {
+        try unseal(body, code, &aad, program.key);
+    }
 
     var empty: [1]u8 = undefined;
     const ranges = if (table.len == 0) empty[0..0] else try allocator.alloc(u8, table.len - 28);

@@ -1,6 +1,7 @@
 package dev.jnz;
 
 import dev.jnz.frontend.Program;
+import dev.jnz.protect.ProtectionStats;
 import dev.jnz.frontend.Frontend;
 import dev.jnz.frontend.PreObfuscator;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +11,11 @@ import java.util.Collections;
 
 final class Report {
     private Report() {}
+
+    static String transforms(java.util.Map<String,Integer> counts) {
+        return counts.entrySet().stream().map(e -> quote(e.getKey()) + ":" + e.getValue())
+                .collect(java.util.stream.Collectors.joining(", ", "{", "}"));
+    }
     static byte[] render(String status, List<Program> programs, List<String[]> skips) {
         return render(status, programs, skips, Collections.<Integer>emptySet(), Collections.<Frontend.Initializer>emptyList(),
                 new PreObfuscator.Stats(), 0, 0, "", 0, 0, null);
@@ -17,29 +23,45 @@ final class Report {
     static byte[] render(String status, List<Program> programs, List<String[]> skips, Set<Integer> direct,
                          List<Frontend.Initializer> initializers, PreObfuscator.Stats pre, int bridges,
                          int loaderClasses, String nativeBackend, int compactedPools, int preservedPools, LaunchEntry launch) {
+        return render(status, programs, skips, direct, initializers, pre, bridges, loaderClasses, nativeBackend,
+                compactedPools, preservedPools, launch, Collections.emptyList(), "module", new ProtectionStats());
+    }
+
+    static byte[] render(String status, List<Program> programs, List<String[]> skips, Set<Integer> direct,
+                         List<Frontend.Initializer> initializers, PreObfuscator.Stats pre, int bridges,
+                         int loaderClasses, String nativeBackend, int compactedPools, int preservedPools, LaunchEntry launch,
+                         List<String> externalFiles, String integrity, ProtectionStats loader) {
         StringBuilder json = new StringBuilder("{\n  \"status\": ").append(quote(status))
                 .append(",\n  \"version\": ").append(quote(CliInfo.VERSION))
                 .append(",\n  \"entrypoint\": ").append(entrypoint(launch, programs))
                 .append(",\n  \"jniBridges\": ").append(bridges)
                 .append(",\n  \"loaderClasses\": ").append(loaderClasses)
+                .append(",\n  \"integrity\": ").append("built".equals(status) ? quote(integrity) : "null")
                 .append(",\n  \"nativeBackend\": ").append(quote(nativeBackend))
+                .append(",\n  \"nativeOutput\": ").append("built".equals(status)
+                        ? quote(externalFiles.isEmpty() ? "embedded" : "external") : "null")
+                .append(",\n  \"externalLibraries\": [")
+                .append(externalFiles.stream().map(Report::quote).collect(java.util.stream.Collectors.joining(", ")))
+                .append(']')
                 .append(",\n  \"javaBridges\": ").append(programs.stream().mapToInt(Program::javaBridges).sum())
                 .append(",\n  \"constantPools\": {\"compacted\":").append(compactedPools)
                 .append(",\"preserved\":").append(preservedPools).append('}')
-                .append(",\n  \"preObfuscation\": {\"literals\":").append(pre.literals)
-                .append(",\"aesLiterals\":").append(pre.aesLiterals)
-                .append(",\"xorLiterals\":").append(pre.xorLiterals)
-                .append(",\"dynamicSites\":").append(pre.dynamicSites).append(",\"jumps\":").append(pre.jumps)
-                .append(",\"dispatchers\":").append(pre.dispatchers)
-                .append(",\"skippedClasses\":").append(pre.skippedClasses)
-                .append("},\n  \"methods\": [");
+                .append(",\n  \"transforms\": ").append(transforms(pre.transforms))
+                .append(",\n  \"preObfuscation\": ").append(protection(pre))
+                .append(",\n  \"loaderObfuscation\": ").append(protection(loader))
+                .append(",\n  \"methods\": [");
         for (int i=0; i<programs.size(); i++) {
             Program p = programs.get(i);
             if (i > 0) json.append(',');
             json.append("\n    {\"id\":").append(p.id).append(",\"class\":").append(quote(p.owner))
                 .append(",\"entry\":").append(quote(p.entry))
-                .append(",\"method\":").append(quote(p.name)).append(",\"descriptor\":").append(quote(p.desc))
-                .append(",\"backend\":").append(quote(direct.contains(p.id) ? "direct" : "vm"))
+                .append(",\"method\":").append(quote(p.name)).append(",\"descriptor\":").append(quote(p.desc));
+            if (!p.nativeOwner.equals(p.owner)) {
+                json.append(",\"nativeOwner\":").append(quote(p.nativeOwner))
+                    .append(",\"nativeName\":").append(quote(p.nativeName))
+                    .append(",\"nativeDescriptor\":").append(quote(p.nativeDesc));
+            }
+            json.append(",\"backend\":").append(quote(direct.contains(p.id) ? "direct" : "vm"))
                 .append(",\"vmLayers\":").append(nativeBackend.isEmpty() || direct.contains(p.id)
                         ? 0 : nativeBackend.equals("rust") ? 2 : 1)
                 .append(",\"links\":").append(p.links.size())
@@ -67,10 +89,38 @@ final class Report {
         return json.append("\n  ]\n}\n").toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    private static String protection(ProtectionStats stats) {
+        return "{\"literals\":" + stats.literals
+                + ",\"aesLiterals\":" + stats.aesLiterals
+                + ",\"chachaLiterals\":" + stats.chachaLiterals
+                + ",\"xorLiterals\":" + stats.xorLiterals
+                + ",\"mixedLiterals\":" + stats.mixedLiterals
+                + ",\"dynamicSites\":" + stats.dynamicSites
+                + ",\"jumps\":" + stats.jumps
+                + ",\"dispatchers\":" + stats.dispatchers
+                + ",\"floats\":" + stats.floats
+                + ",\"localNames\":" + stats.localNames
+                + ",\"debugEntries\":" + stats.debugEntries
+                + ",\"shuffledMethods\":" + stats.shuffledMethods
+                + ",\"sharedReturns\":" + stats.sharedReturns
+                + ",\"numbers\":" + stats.numbers
+                + ",\"arithmetic\":" + stats.arithmetic
+                + ",\"bitwise\":" + stats.bitwise
+                + ",\"increments\":" + stats.increments
+                + ",\"comparisons\":" + stats.comparisons
+                + ",\"switches\":" + stats.switches
+                + ",\"localSlots\":" + stats.localSlots
+                + ",\"skippedClasses\":" + stats.skippedClasses
+                + ",\"oversizedMethods\":" + stats.oversizedMethods
+                + ",\"splitLiterals\":" + stats.splitLiterals
+                + "}";
+    }
+
     private static String entrypoint(LaunchEntry launch, List<Program> programs) {
         if (launch == null) return "null";
         String descriptor = launch.descriptor;
-        return "{\"class\":" + quote(launch.binaryName) + ",\"launcher\":" + quote(launch.launcher)
+        return "{\"class\":" + quote(launch.binaryName) + ",\"launcher\":"
+                + (launch.launcher == null ? "null" : quote(launch.launcher))
                 + ",\"owner\":" + quote(launch.owner)
                 + ",\"descriptor\":" + (descriptor == null ? "null" : quote(descriptor))
                 + ",\"required\":" + launch.required + ",\"converted\":" + launch.converted(programs)

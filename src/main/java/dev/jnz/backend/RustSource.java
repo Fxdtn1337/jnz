@@ -34,13 +34,20 @@ final class RustSource {
         Collections.shuffle(shuffled, random);
         for (Program p : shuffled) {
             boolean direct = directIds.contains(p.id);
-            if (direct) RustDirectSource.emit(out, p);
-            else RustControlSource.emit(out, p.id, random);
-            addThunk(out, p, direct);
+            String body;
+            if (direct) {
+                DirectConstants constants = RustDirectSource.emit(out, p);
+                data.writeConstants(p, constants, directory);
+                body = constants.isEmpty() ? empty() : bytes("c", p.id);
+            } else {
+                RustControlSource.emit(out, p.id, random);
+                body = bytes("p", p.id);
+            }
+            addThunk(out, p, direct, body);
         }
 
         Map<Integer, List<Program>> classes = new LinkedHashMap<>();
-        for (Program p : programs) classes.computeIfAbsent(p.classId, id -> new ArrayList<>()).add(p);
+        for (Program p : shuffled) classes.computeIfAbsent(p.classId, id -> new ArrayList<>()).add(p);
         out.append("#[no_mangle]\npub unsafe extern \"system\" fn ").append(register)
            .append("(env: Env, _: Reference, owner: Reference, id: i32) {\n")
            .append("    match id {\n");
@@ -66,13 +73,13 @@ final class RustSource {
         out.append("\n];\n");
     }
 
-    private static void addThunk(StringBuilder out, Program p, boolean direct) {
-        Type[] arguments = Type.getArgumentTypes(p.desc);
+    private static void addThunk(StringBuilder out, Program p, boolean direct, String body) {
+        Type[] arguments = Type.getArgumentTypes(p.nativeDesc);
         char result = kind(Type.getReturnType(p.desc));
         out.append("unsafe extern \"system\" fn thunk_").append(p.id).append("(env: Env, ")
-           .append(p.isStatic ? "_" : "receiver").append(": Reference");
+           .append(p.nativeStatic() ? "_" : "receiver").append(": Reference");
         StringBuilder slots = new StringBuilder("[");
-        if (!p.isStatic) slots.append("receiver as usize as u64, ");
+        if (!p.nativeStatic()) slots.append("receiver as usize as u64, ");
         for (int i = 0; i < arguments.length; i++) {
             char type = kind(arguments[i]);
             String argument = "a" + i;
@@ -85,9 +92,10 @@ final class RustSource {
             else slots.append(" as i32 as u32 as u64, ");
         }
         out.append(") -> ").append(rustType(result)).append(" {\n    let args: [u64; ")
-           .append(argumentSlots(p.isStatic, arguments)).append("] = ").append(slots).append("];\n")
+           .append(argumentSlots(p.nativeStatic(), arguments)).append("] = ").append(slots).append("];\n")
            .append("    let program = Program { id: ").append(p.id).append(", locals: ").append(p.maxLocals)
-           .append(", stack: ").append(p.maxStack).append(",\n        body: ").append(direct ? empty() : bytes("p", p.id))
+           .append(", stack: ").append(p.maxStack).append(", direct: ").append(direct ? 1 : 0)
+           .append(",\n        body: ").append(body)
            .append(", links: ").append(p.links.isEmpty() ? empty() : bytes("g", p.id))
            .append(", handlers: ").append(p.handlers.length == 0 ? empty() : bytes("h", p.id))
            .append(",\n        key: KEY.as_ptr(), mask: MASK.as_ptr(), tags: TAGS.as_ptr() };\n")

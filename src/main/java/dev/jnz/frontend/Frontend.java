@@ -1,5 +1,6 @@
 package dev.jnz.frontend;
 
+import dev.jnz.JarLayout;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.security.SecureRandom;
@@ -12,7 +13,7 @@ import org.objectweb.asm.tree.*;
 public final class Frontend implements Opcodes {
     private static final String BOOTSTRAP = "dev/jnz/runtime/Bootstrap";
     private static final String VERSIONED = "META-INF/versions/";
-    private static final SecureRandom INITIALIZER_NAMES = new SecureRandom();
+    private static final SecureRandom RANDOM = new SecureRandom();
     private Frontend() {}
 
     public static final class Result {
@@ -20,6 +21,14 @@ public final class Frontend implements Opcodes {
         public final List<String[]> skips = new ArrayList<>();
         public final List<Initializer> initializers = new ArrayList<>();
         public int compactedPools, preservedPools;
+        private final Set<Integer> bindings = new HashSet<>();
+
+        // 类路由独立于报告中的连续方法编号，避免相邻路由的差值暴露方法数。
+        private int nextBinding() {
+            int id;
+            do { id = 0x40000000 | RANDOM.nextInt(1 << 30); } while (!bindings.add(id));
+            return id;
+        }
     }
 
     public static final class Initializer {
@@ -70,9 +79,10 @@ public final class Frontend implements Opcodes {
         Result result = new Result();
         MethodSelector selector = new MethodSelector(includes, excludes);
         Map<String, byte[]> changes = new HashMap<>();
-        boolean multiRelease = isMultiRelease(entries);
+        JarLayout jar = JarLayout.detect(entries);
+        boolean multiRelease = jar == JarLayout.PLAIN && isMultiRelease(entries);
         for (String entry : new TreeSet<>(entries.keySet())) {
-            if (!entry.endsWith(".class")) continue;
+            if (!jar.applicationClass(entry)) continue;
             byte[] bytes = entries.get(entry);
             if (bytes.length < 8 || bytes[0] != (byte) 0xca || bytes[1] != (byte) 0xfe
                     || bytes[2] != (byte) 0xba || bytes[3] != (byte) 0xbe) {
@@ -84,7 +94,7 @@ public final class Frontend implements Opcodes {
             if (major > V27)
                 throw new IOException("Unsupported class version " + major + "." + minor + " in " + entry);
             try {
-                processClass(entry, bytes, major, minor, multiRelease, selector, changes, result,
+                processClass(entry, bytes, major, minor, jar, multiRelease, selector, changes, entries.keySet(), result,
                         bootstrapOwner, bootstrapMethod, rejectJavaBridges, literalOwner, literalBootstrap);
             } catch (RuntimeException ex) {
                 result.skips.add(new String[] {entry, "", "", "obfuscation-incompatible: "
@@ -122,13 +132,15 @@ public final class Frontend implements Opcodes {
     }
 
     public static void updateModulePackages(Map<String, byte[]> entries, String bootstrapOwner) throws IOException {
+        String root = JarLayout.detect(entries).classRoot;
         List<String> injected = new ArrayList<>();
         int slash = bootstrapOwner.lastIndexOf('/');
-        if (slash > 0 && entries.containsKey(bootstrapOwner + ".class"))
+        if (slash > 0 && entries.containsKey(root + bootstrapOwner + ".class"))
             injected.add(bootstrapOwner.substring(0, slash));
         if (injected.isEmpty()) return;
         for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
-            String name = entry.getKey();
+            if (!entry.getKey().startsWith(root)) continue;
+            String name = entry.getKey().substring(root.length());
             if (!name.equals("module-info.class") && !name.matches("META-INF/versions/[0-9]+/module-info\\.class"))
                 continue;
             try {
@@ -155,8 +167,8 @@ public final class Frontend implements Opcodes {
     }
 
     private static void processClass(String entry, byte[] bytes, int major, int minor,
-                                     boolean multiRelease, MethodSelector selector,
-                                     Map<String, byte[]> changes, Result result,
+                                     JarLayout jar, boolean multiRelease, MethodSelector selector,
+                                     Map<String, byte[]> changes, Set<String> inputEntries, Result result,
                                      String bootstrapOwner, String bootstrapMethod, boolean rejectJavaBridges,
                                      String literalOwner, String literalBootstrap) {
         ClassReader reader = new ClassReader(bytes);
@@ -172,10 +184,11 @@ public final class Frontend implements Opcodes {
             return;
         }
         boolean versioned = entry.startsWith(VERSIONED);
+        boolean isInterface = (owner.access & ACC_INTERFACE) != 0;
         String classReason = null;
-        if (!matchesEntry(entry, owner.name, multiRelease)) classReason = "non-runtime class entry";
+        if (!matchesEntry(entry.substring(jar.classRoot.length()), owner.name, multiRelease))
+            classReason = "non-runtime class entry";
         else if ((owner.access & ACC_ANNOTATION) != 0) classReason = "annotation declaration";
-        else if ((owner.access & ACC_INTERFACE) != 0) classReason = "interface cannot declare native methods";
         else if ((owner.access & ACC_MODULE) != 0) classReason = "module descriptor";
         MethodNode initializer = null;
         for (MethodNode method : owner.methods) {
@@ -185,23 +198,37 @@ public final class Frontend implements Opcodes {
         }
 
         List<Program> pending = new ArrayList<>();
-        Set<MethodNode> selected = new HashSet<>();
+        Map<MethodNode, Program> selected = new IdentityHashMap<>();
         Map<MethodNode, InitializerTail> initializerPlans = new IdentityHashMap<>();
         List<Initializer> initializerRecords = new ArrayList<>();
         Set<String> occupiedNames = new HashSet<>();
         NativeMembers members = new NativeMembers(owner, literalOwner, literalBootstrap);
         for (MethodNode method : owner.methods) occupiedNames.add(method.name);
         int firstId = result.programs.size();
+        int classId = -1;
+        String companion = null;
+        String companionEntry = null;
         for (MethodNode method : owner.methods) {
             if (!selector.accepts(owner, method)) continue;
             String reason = classReason != null ? classReason : ineligible(owner, method);
+            if (reason == null && isInterface && method == initializer)
+                reason = "interface initialization remains on the JVM";
             if (reason == null) {
+                if (classId < 0) {
+                    classId = result.nextBinding();
+                    if (isInterface) {
+                        companion = owner.name + "$JnzMethods$" + classId;
+                        companionEntry = entry.substring(0, entry.length() - owner.name.length() - 6) + companion + ".class";
+                        if (inputEntries.contains(companionEntry) || changes.containsKey(companionEntry))
+                            throw new IllegalArgumentException("interface companion already exists " + companionEntry);
+                    }
+                }
                 try {
                     if (method.name.startsWith("<")) {
-                        String helperName = "$" + Long.toUnsignedString(INITIALIZER_NAMES.nextLong(), 36);
+                        String helperName = "$" + Long.toUnsignedString(RANDOM.nextLong(), 36);
                         while (occupiedNames.contains(helperName)) helperName += "$";
                         CompiledInitializer initializerPlan = compileInitializer(entry, owner, method, helperName,
-                                firstId + pending.size(), firstId, occupiedNames, members);
+                                firstId + pending.size(), classId, occupiedNames, members);
                         if (rejectJavaBridges) for (Program program : initializerPlan.programs) verifyNativeLinks(program);
                         InitializerTail plan = initializerPlan.plan;
                         initializerPlans.put(method, plan);
@@ -213,11 +240,16 @@ public final class Frontend implements Opcodes {
                         pending.addAll(initializerPlan.programs);
                     } else {
                         Program program = Lowering.compile(entry, owner.name, method, firstId + pending.size(),
-                                firstId, occupiedNames, members);
+                                classId, occupiedNames, members);
+                        if (isInterface) {
+                            if (major < V9 && program.javaBridges() != 0)
+                                throw new Lowering.Unsupported("Java 8 interface requires a private JVM linkage helper");
+                            program = program.forInterface(companion);
+                        }
                         if (rejectJavaBridges) verifyNativeLinks(program);
                         registerLinks(occupiedNames, program);
                         pending.add(program);
-                        selected.add(method);
+                        selected.put(method, program);
                     }
                     continue;
                 } catch (Lowering.Unsupported ex) {
@@ -228,8 +260,9 @@ public final class Frontend implements Opcodes {
         }
         if (pending.isEmpty()) return;
         boolean compact = ConstantPoolSafety.canRebuild(reader, owner);
-        byte[] rewritten = rewrite(reader, compact, owner, selected, initializerPlans, initializer, firstId,
+        byte[] rewritten = rewrite(reader, compact, owner, selected, initializerPlans, initializer, classId,
                 pending, bootstrapOwner, bootstrapMethod);
+        if (isInterface) changes.put(companionEntry, InterfaceMethods.declarations(companion, pending));
         changes.put(entry, rewritten);
         if (compact) result.compactedPools++;
         else result.preservedPools++;
@@ -296,9 +329,9 @@ public final class Frontend implements Opcodes {
         return null;
     }
 
-    private static byte[] rewrite(ClassReader reader, boolean compact, final ClassNode owner, final Set<MethodNode> selected,
+    private static byte[] rewrite(ClassReader reader, boolean compact, final ClassNode owner, final Map<MethodNode, Program> selected,
                                   final Map<MethodNode, InitializerTail> initializerPlans,
-                                  final MethodNode initializer, final int firstId, final List<Program> programs,
+                                  final MethodNode initializer, final int classId, final List<Program> programs,
                                   final String bootstrapOwner, final String bootstrapMethod) {
         // Keep the old indices only for classes with index-sensitive attributes or constant resolution.
         ClassWriter writer = compact ? new ClassWriter(0) : new ClassWriter(reader, 0);
@@ -308,13 +341,16 @@ public final class Frontend implements Opcodes {
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
                                              String[] exceptions) {
                 MethodNode method = owner.methods.get(methodIndex++);
-                if (selected.contains(method)) {
-                    MethodVisitor output = super.visitMethod(access | ACC_NATIVE, name, descriptor, signature, exceptions);
+                Program program = selected.get(method);
+                if (program != null) {
+                    boolean delegate = !program.nativeOwner.equals(owner.name);
+                    MethodVisitor output = super.visitMethod(delegate ? access : access | ACC_NATIVE, name, descriptor, signature, exceptions);
                     method.instructions.clear();
                     method.tryCatchBlocks.clear();
                     method.localVariables = null;
                     method.visibleLocalVariableAnnotations = null;
                     method.invisibleLocalVariableAnnotations = null;
+                    if (delegate) InterfaceMethods.delegate(method, program);
                     method.accept(output);
                     return null;
                 }
@@ -330,10 +366,10 @@ public final class Frontend implements Opcodes {
                 return new MethodVisitor(ASM9, original) {
                     @Override public void visitCode() {
                         super.visitCode();
-                        bind(mv, owner.name, firstId, bootstrapOwner, bootstrapMethod);
+                        bind(mv, owner.name, programs.get(0).nativeOwner, classId, bootstrapOwner, bootstrapMethod);
                     }
                     @Override public void visitMaxs(int stack, int locals) {
-                        super.visitMaxs(Math.max(3, stack), locals);
+                        super.visitMaxs(Math.max(4, stack), locals);
                     }
                 };
             }
@@ -354,9 +390,9 @@ public final class Frontend implements Opcodes {
                 if (initializer == null) {
                     MethodVisitor m = super.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null);
                     m.visitCode();
-                    bind(m, owner.name, firstId, bootstrapOwner, bootstrapMethod);
+                    bind(m, owner.name, programs.get(0).nativeOwner, classId, bootstrapOwner, bootstrapMethod);
                     m.visitInsn(RETURN);
-                    m.visitMaxs(3, 0);
+                    m.visitMaxs(4, 0);
                     m.visitEnd();
                 }
                 super.visitEnd();
@@ -365,13 +401,17 @@ public final class Frontend implements Opcodes {
         return writer.toByteArray();
     }
 
-    private static void bind(MethodVisitor method, String owner, int firstId,
+    private static void bind(MethodVisitor method, String owner, String nativeOwner, int classId,
                              String bootstrapOwner, String bootstrapMethod) {
         method.visitLdcInsn(Type.getObjectType(owner));
-        method.visitLdcInsn(firstId);
+        method.visitLdcInsn(classId);
         method.visitMethodInsn(INVOKESTATIC, "java/lang/invoke/MethodHandles", "lookup",
                 "()Ljava/lang/invoke/MethodHandles$Lookup;", false);
-        method.visitMethodInsn(INVOKESTATIC, bootstrapOwner, bootstrapMethod,
-                "(Ljava/lang/Class;ILjava/lang/invoke/MethodHandles$Lookup;)V", false);
+        String arguments = "(Ljava/lang/Class;ILjava/lang/invoke/MethodHandles$Lookup;";
+        if (!nativeOwner.equals(owner)) {
+            method.visitLdcInsn(Type.getObjectType(nativeOwner));
+            arguments += "Ljava/lang/Class;";
+        }
+        method.visitMethodInsn(INVOKESTATIC, bootstrapOwner, bootstrapMethod, arguments + ")V", false);
     }
 }

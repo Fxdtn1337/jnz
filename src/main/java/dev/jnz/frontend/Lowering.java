@@ -21,6 +21,7 @@ import org.objectweb.asm.tree.analysis.Frame;
 /** 将支持的 JVM 指令降低到固定宽度指令，分支目标使用逻辑指令号。 */
 final class Lowering implements Opcodes {
     private static final SecureRandom LINK_NAMES = new SecureRandom();
+    private static final int SWITCH_LEAF_SIZE = 4;
     static final class Unsupported extends Exception {
         Unsupported(String reason) { super(reason); }
     }
@@ -41,41 +42,35 @@ final class Lowering implements Opcodes {
             throw new Unsupported("bytecode verification failed: " + e.getMessage());
         }
         Map<LabelNode, Integer> labels = new IdentityHashMap<>();
-        Map<AbstractInsnNode, StackPermutation> shuffles = new IdentityHashMap<>();
         int size = 0;
         boolean switchUsed = false;
-        int scratchCount = 0;
-        int index = -1;
         for (AbstractInsnNode node : method.instructions) {
-            index++;
             if (node instanceof LabelNode) labels.put((LabelNode) node, size);
             if (node.getOpcode() < 0) continue;
-            if (StackPermutation.handles(node.getOpcode())) {
-                StackPermutation shuffle = StackPermutation.decode(node.getOpcode(), frames[index]);
-                shuffles.put(node, shuffle);
-                scratchCount = Math.max(scratchCount, shuffle.scratchCount());
-                size += shuffle.size();
-                continue;
-            }
             List<LabelNode> cases = switchLabels(node);
             if (cases == null) {
                 size++;
             } else {
                 switchUsed = true;
-                scratchCount = Math.max(scratchCount, 1);
-                size += 2 + 3 * cases.size();
+                // Each leaf ends in a default jump. Each split adds load, key and branch.
+                int leaves = Math.max(1, (cases.size() + SWITCH_LEAF_SIZE - 1) / SWITCH_LEAF_SIZE);
+                size += 2 + 3 * cases.size() + 4 * (leaves - 1);
             }
         }
         if (size == 0) throw new Unsupported("missing Code instructions");
         Lowering lowering = new Lowering(labels, size, method.maxLocals, owner, occupied, members);
+        int index = 0;
         for (AbstractInsnNode node : method.instructions) {
-            StackPermutation shuffle = shuffles.get(node);
-            if (shuffle != null) lowering.emitShuffle(shuffle);
-            else if (node.getOpcode() >= 0) lowering.emit(node);
+            int op = node.getOpcode();
+            if (StackPermutation.handles(op)) {
+                StackPermutation shape = StackPermutation.decode(op, frames[index]);
+                lowering.put(shape.top == 0 ? NOP : op, shape.top, shape.below);
+            } else if (op >= 0) lowering.emit(node);
+            index++;
         }
         int[] handlers = lowering.handlers(method.tryCatchBlocks);
         return new Program(id, classId, entry, owner, method.name, method.desc, (method.access & ACC_STATIC) != 0,
-                method.maxLocals + scratchCount, method.maxStack + (switchUsed ? 1 : 0), lowering.code, lowering.links,
+                method.maxLocals + (switchUsed ? 1 : 0), method.maxStack + (switchUsed ? 1 : 0), lowering.code, lowering.links,
                 handlers);
     }
 
@@ -163,28 +158,36 @@ final class Lowering implements Opcodes {
             throw new Unsupported("inconsistent tableswitch range");
         if (lookup != null && lookup.keys.size() != cases.size())
             throw new Unsupported("inconsistent lookupswitch size");
-        put(ISTORE, scratch, 0);
+        int[] keys = new int[cases.size()];
         for (int i = 0; i < cases.size(); i++) {
-            int key = table == null ? lookup.keys.get(i) : table.min + i;
-            if (lookup != null && i > 0 && lookup.keys.get(i - 1) >= key)
+            keys[i] = table == null ? lookup.keys.get(i) : table.min + i;
+            if (i > 0 && keys[i - 1] >= keys[i])
                 throw new Unsupported("unordered lookupswitch keys");
-            put(ILOAD, scratch, 0);
-            put(BIPUSH, key, 0);
-            put(IF_ICMPEQ, target(cases.get(i)), 0);
         }
-        put(GOTO, target(table == null ? lookup.dflt : table.dflt), 0);
+        put(ISTORE, scratch, 0);
+        emitSwitchRange(keys, cases, 0, cases.size(), target(table == null ? lookup.dflt : table.dflt));
     }
 
-    private void emitShuffle(StackPermutation shape) {
-        if (shape.input == 0) {
-            put(NOP, 0, 0);
-        } else if (shape.output.length == 0) {
-            for (int i = 0; i < shape.input; i++) put(POP, 0, 0);
-        } else {
-            // IR 的 LSTORE/LLOAD 原样复制一个 u64 值，临时槽位位于 JVM locals 之后。
-            for (int i = 0; i < shape.input; i++) put(LSTORE, scratch + i, 0);
-            for (int topIndex : shape.output) put(LLOAD, scratch + topIndex, 0);
+    private void emitSwitchRange(int[] keys, List<LabelNode> cases, int start, int end, int fallback)
+            throws Unsupported {
+        if (end - start > SWITCH_LEAF_SIZE) {
+            int leaves = (end - start + SWITCH_LEAF_SIZE - 1) / SWITCH_LEAF_SIZE;
+            int middle = start + (leaves / 2) * SWITCH_LEAF_SIZE;
+            put(ILOAD, scratch, 0);
+            put(BIPUSH, keys[middle], 0);
+            int destination = cursor + 1;
+            put(IF_ICMPGE, 0, 0);
+            emitSwitchRange(keys, cases, start, middle, fallback);
+            code[destination] = cursor / 3;
+            emitSwitchRange(keys, cases, middle, end, fallback);
+            return;
         }
+        for (int i = start; i < end; i++) {
+            put(ILOAD, scratch, 0);
+            put(BIPUSH, keys[i], 0);
+            put(IF_ICMPEQ, target(cases.get(i)), 0);
+        }
+        put(GOTO, fallback, 0);
     }
 
     private void emit(AbstractInsnNode node) throws Unsupported {
@@ -265,6 +268,11 @@ final class Lowering implements Opcodes {
             return;
         }
         Linkage link = Linkage.create(node, owner, linkagePrefix + links.size(), occupied, members);
+        if (link == null && node instanceof MethodInsnNode) {
+            MethodInsnNode call = (MethodInsnNode) node;
+            throw new Unsupported("caller-sensitive or unsupported call " + call.owner + "." + call.name
+                    + call.desc + " at IR instruction " + cursor / 3);
+        }
         if (link == null) throw new Unsupported(reason);
         if (key != null) reusableLinks.put(key, links.size());
         put(Linkage.OPCODE, links.size(), 0);

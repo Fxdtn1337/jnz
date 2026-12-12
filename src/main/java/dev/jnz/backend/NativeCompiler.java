@@ -11,16 +11,19 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 /** 将同一分片内的全部方法编译为标准 JNI 动态库，无网络操作。 */
 public final class NativeCompiler {
-    private static final Set<String> TARGETS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+    private static final Set<String> TARGETS = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
             "x86_64-windows-gnu", "aarch64-windows-gnu", "x86_64-linux-gnu", "aarch64-linux-gnu",
             "x86_64-linux-musl", "aarch64-linux-musl", "x86_64-macos", "aarch64-macos")));
     private NativeCompiler() {}
+
+    public static Set<String> supportedTargets() { return TARGETS; }
 
     public static List<Path> compile(List<Program> programs, Path work, String target, String zig,
                                      Set<Integer> directIds, String bridgeOwner, String registerMethod,

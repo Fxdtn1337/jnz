@@ -33,6 +33,16 @@ pub const Decode = struct {
 pub const Stack = struct {
     cells: []u64,
     len: usize = 0,
+    constants: []const u8 = &.{},
+
+    pub fn constant(self: *const Stack, slot: usize) !u64 {
+        if (slot >= self.constants.len / 8) return error.InvalidCode;
+        return std.mem.readInt(u64, self.constants[slot * 8 ..][0..8], .little);
+    }
+
+    pub fn pushConstant(self: *Stack, slot: usize) !void {
+        try self.push(try self.constant(slot));
+    }
 
     fn push(self: *Stack, value: u64) !void {
         if (self.len >= self.cells.len) return error.InvalidCode;
@@ -43,6 +53,26 @@ pub const Stack = struct {
         if (self.len == 0) return error.InvalidCode;
         self.len -= 1;
         return self.cells[self.len];
+    }
+
+    fn shuffle(self: *Stack, op: u8, top: usize, below: usize) !void {
+        if (top == 0 or top > 2 or below > 2 or self.len < top + below) return error.InvalidCode;
+        if (op == 88) {
+            self.len -= top;
+        } else if (op == 95) {
+            if (self.len < 2) return error.InvalidCode;
+            std.mem.swap(u64, &self.cells[self.len - 1], &self.cells[self.len - 2]);
+        } else {
+            if (self.cells.len - self.len < top) return error.InvalidCode;
+            const base = self.len - top - below;
+            var i = self.len;
+            while (i > base) {
+                i -= 1;
+                self.cells[i + top] = self.cells[i];
+            }
+            if (below != 0) @memcpy(self.cells[base..][0..top], self.cells[self.len..][0..top]);
+            self.len += top;
+        }
     }
 };
 
@@ -227,6 +257,7 @@ pub inline fn step(context: Context, op: u8, x: u32, y: u32, locals: []u64, stac
             }
         },
         87 => _ = try stack.pop(),
+        88, 90...95 => try stack.shuffle(op, x, y),
         89 => {
             const v = try stack.pop();
             try stack.push(v);
@@ -393,13 +424,56 @@ pub fn invoke(env: jni.Env, program: Program, key: *const [32]u8, decode: Decode
     return execute(env, program, key, decode, args) catch |err| raiseError(env, err);
 }
 
+pub fn isConstantBlob(length: usize) bool {
+    return length == 0 or (length > seal_overhead and (length - seal_overhead) % 8 == 0);
+}
+
+// 两个直编后端共用认证格式。末尾的 1 表示直编数值池，与 VM 指令分开。
+pub fn openConstants(blob: []const u8, plain: []u8, id: u32, locals: u32, stack: u32, key: *const [32]u8) !void {
+    if (!isConstantBlob(blob.len) or plain.len != blob.len -| seal_overhead) return error.InvalidCode;
+    if (blob.len == 0) return;
+    var aad: [16]u8 = undefined;
+    std.mem.writeInt(u32, aad[0..4], id, .little);
+    std.mem.writeInt(u32, aad[4..8], locals, .little);
+    std.mem.writeInt(u32, aad[8..12], stack, .little);
+    std.mem.writeInt(u32, aad[12..16], 1, .little);
+    try Cipher.decrypt(plain, blob[12 .. blob.len - 16], blob[blob.len - 16 ..][0..16].*, &aad, blob[0..12].*, key.*);
+}
+
+test "direct constants authenticate method and frame before use" {
+    const key: [32]u8 = @splat(7);
+    const aad = [_]u8{ 5, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0 };
+    const value = [_]u8{ 0, 0, 0, 0, 0, 0, 0, 0x80 };
+    var blob: [36]u8 = @splat(0);
+    Cipher.encrypt(blob[12..20], blob[20..36], &value, &aad, blob[0..12].*, key);
+    var plain: [8]u8 = undefined;
+    try openConstants(&blob, &plain, 5, 2, 3, &key);
+    const pool = Stack{ .cells = &.{}, .constants = &plain };
+    try std.testing.expectEqual(@as(u64, 1) << 63, try pool.constant(0));
+    try std.testing.expectError(error.InvalidCode, pool.constant(1));
+    try std.testing.expectError(error.InvalidCode, openConstants(blob[0..35], &plain, 5, 2, 3, &key));
+    try std.testing.expectError(error.AuthenticationFailed, openConstants(&blob, &plain, 6, 2, 3, &key));
+    try std.testing.expectError(error.AuthenticationFailed, openConstants(&blob, &plain, 5, 2, 4, &key));
+    blob[12] ^= 1;
+    try std.testing.expectError(error.AuthenticationFailed, openConstants(&blob, &plain, 5, 2, 3, &key));
+}
+
 pub fn invokeDirect(env: jni.Env, id: u32, local_count: u32, stack_count: u32, metadata: []const u8,
-    key: *const [32]u8, args: []const u64, comptime body: anytype) u64
+    blob: []const u8, key: *const [32]u8, args: []const u64, comptime body: anytype) u64
 {
     var small: [128]u64 = undefined;
     const frame = Frame.init(&small, local_count, stack_count, args) catch |err| return raiseError(env, err);
     defer frame.deinit();
-    var stack = Stack{ .cells = frame.stack() };
+    if (!isConstantBlob(blob.len)) return raiseError(env, error.InvalidCode);
+    var local_bytes: [1024]u8 = undefined;
+    const size = blob.len -| seal_overhead;
+    const allocator = std.heap.page_allocator;
+    const plain = if (size <= local_bytes.len) local_bytes[0..size] else
+        allocator.alloc(u8, size) catch |err| return raiseError(env, err);
+    defer if (size > local_bytes.len) allocator.free(plain);
+    defer std.crypto.secureZero(u8, plain);
+    openConstants(blob, plain, id, local_count, stack_count, key) catch |err| return raiseError(env, err);
+    var stack = Stack{ .cells = frame.stack(), .constants = plain };
     var context = links.Context.open(env, id, metadata, key) catch |err| return raiseError(env, err);
     defer context.close();
     return body(&context, frame.locals(), &stack) catch |err| raiseError(env, err);

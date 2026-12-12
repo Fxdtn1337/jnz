@@ -12,10 +12,24 @@ public final class StringMask {
     private StringMask() {}
 
     public static String reveal(String text, int seed) {
-        boolean authenticated = text.startsWith("A:");
-        byte[] bytes = Base64.getDecoder().decode(authenticated ? text.substring(2) : text);
-        if (authenticated) bytes = decrypt(bytes, seed);
-        else apply(bytes, seed);
+        boolean mixed = text.startsWith("M:");
+        boolean stream = mixed || text.startsWith("C:");
+        boolean aes = text.startsWith("A:");
+        byte[] bytes = Base64.getDecoder().decode(stream || aes ? text.substring(2) : text);
+        if (!aes) apply(bytes, seed);
+        if (stream || aes) {
+            byte[] packed = bytes;
+            try {
+                if (stream) {
+                    if (packed.length < 44) throw new IllegalArgumentException("invalid ChaCha20 literal");
+                    ChaChaStream.transform(packed);
+                }
+                bytes = aes || mixed ? decrypt(packed, seed, stream ? 44 : 0)
+                        : Arrays.copyOfRange(packed, 44, packed.length);
+            } finally {
+                Arrays.fill(packed, (byte) 0);
+            }
+        }
         try {
             if ((bytes.length & 1) != 0) throw new IllegalArgumentException("invalid UTF-16 literal");
             char[] result = new char[bytes.length / 2];
@@ -28,14 +42,14 @@ public final class StringMask {
         }
     }
 
-    private static byte[] decrypt(byte[] packed, int seed) {
-        if (packed.length < 44) throw new IllegalArgumentException("invalid AES literal");
-        byte[] key = Arrays.copyOfRange(packed, 12, 28);
+    private static byte[] decrypt(byte[] packed, int seed, int offset) {
+        if (packed.length - offset < 44) throw new IllegalArgumentException("invalid AES literal");
+        byte[] key = Arrays.copyOfRange(packed, offset + 12, offset + 28);
         try {
             apply(key, seed);
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, packed, 0, 12));
-            return cipher.doFinal(packed, 28, packed.length - 28);
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, packed, offset, 12));
+            return cipher.doFinal(packed, offset + 28, packed.length - offset - 28);
         } catch (GeneralSecurityException error) {
             throw new IllegalArgumentException("invalid AES literal", error);
         } finally {

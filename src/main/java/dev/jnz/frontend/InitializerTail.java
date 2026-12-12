@@ -75,10 +75,11 @@ final class InitializerTail implements Opcodes {
         Map<LabelNode, Integer> labelPositions = labels(code);
         requireClosedControlFlow(code, Collections.singletonList(boundary), labelPositions, method);
         MethodNode wrapper = copyMetadata(method);
-        MethodNode helper = helper(method, constructor, helperName, Type.VOID_TYPE);
+        Type[] parameters = parameters(method, code, frames, boundary, constructor);
+        MethodNode helper = helper(method, constructor, helperName, Type.VOID_TYPE, parameters);
         copyCode(method, 0, boundary, code, labelPositions, wrapper, true);
         copyCode(method, boundary, code.length, code, labelPositions, helper, false);
-        int local = appendCall(owner, method, wrapper, helper, constructor);
+        int local = appendCall(owner, wrapper, helper, constructor);
         wrapper.instructions.add(new InsnNode(RETURN));
         finishWrapper(method, wrapper, local);
         Part part = new Part(helper, count(code, boundary, code.length));
@@ -98,6 +99,8 @@ final class InitializerTail implements Opcodes {
         }
         Map<LabelNode, Integer> positions = labels(code);
         requireClosedControlFlow(code, cuts, positions, method);
+        checkLocalDependencies(code, frames, boundary, stores, constructor);
+        Type[] parameters = parameters(method, code, frames, boundary, constructor);
 
         MethodNode wrapper = copyMetadata(method);
         copyCode(method, 0, boundary, code, positions, wrapper, true);
@@ -116,13 +119,8 @@ final class InitializerTail implements Opcodes {
                     || afterStore.getStackSize() != 0 || atStore.getStackSize() != (instance ? 2 : 1)
                     || (instance && !fromThis(atStore.getStack(0))))
                 throw new Lowering.Unsupported("final field computation is not an independent operand-stack region");
-            for (int i = start; i < index; i++) {
-                if (writtenLocal(code[i]) >= 0)
-                    throw new Lowering.Unsupported("final field computation carries local writes across its boundary");
-            }
-
             String generated = uniqueName(name, parts.size(), occupied);
-            MethodNode helper = helper(method, constructor, generated, value);
+            MethodNode helper = helper(method, constructor, generated, value, parameters);
             copyCode(method, start, index, code, positions, helper, false);
             if (instance && value.getSize() == 2) {
                 helper.instructions.add(new InsnNode(DUP2_X1));
@@ -136,7 +134,7 @@ final class InitializerTail implements Opcodes {
             helper.instructions.add(new InsnNode(value.getOpcode(IRETURN)));
 
             if (instance) wrapper.instructions.add(new VarInsnNode(ALOAD, 0));
-            int callStack = appendCall(owner, method, wrapper, helper, constructor);
+            int callStack = appendCall(owner, wrapper, helper, constructor);
             maxStack = Math.max(maxStack, (instance ? 1 : 0) + Math.max(callStack, value.getSize()));
             wrapper.instructions.add(store.clone(Collections.<LabelNode, LabelNode>emptyMap()));
             int moved = count(code, start, index);
@@ -145,9 +143,9 @@ final class InitializerTail implements Opcodes {
             start = index + 1;
         }
         if (hasComputation(code, start)) {
-            MethodNode tail = helper(method, constructor, uniqueName(name, parts.size(), occupied), Type.VOID_TYPE);
+            MethodNode tail = helper(method, constructor, uniqueName(name, parts.size(), occupied), Type.VOID_TYPE, parameters);
             copyCode(method, start, code.length, code, positions, tail, false);
-            maxStack = Math.max(maxStack, appendCall(owner, method, wrapper, tail, constructor));
+            maxStack = Math.max(maxStack, appendCall(owner, wrapper, tail, constructor));
             int moved = count(code, start, code.length);
             parts.add(new Part(tail, moved));
             lowered += moved;
@@ -162,17 +160,101 @@ final class InitializerTail implements Opcodes {
         Frame<SourceValue> entry = boundary < frames.length ? frames[boundary] : null;
         if (entry == null || entry.getStackSize() != 0)
             throw new Lowering.Unsupported("initializer tail does not start with an empty operand stack");
-        int arguments = arguments(method.desc, constructor);
+        // The wrapper reloads current parameter values when calling the extracted helper.
+        // Accept writes only when the original JVM parameter category is preserved.
+        int[] stores = new int[method.maxLocals];
+        int arguments = constructor ? 1 : 0;
+        for (Type argument : Type.getArgumentTypes(method.desc)) {
+            if (argument.getSort() >= Type.INT && argument.getSort() <= Type.DOUBLE)
+                stores[arguments] = argument.getOpcode(ISTORE);
+            arguments += argument.getSize();
+        }
         for (int i = 0; i < boundary; i++) {
             int written = writtenLocal(code[i]);
-            if (written >= 0 && written < arguments)
+            int store = code[i].getOpcode() == IINC ? ISTORE : code[i].getOpcode();
+            if (written >= 0 && written < arguments && stores[written] != store)
                 throw new Lowering.Unsupported("initializer prefix changes a receiver or parameter local");
         }
     }
 
-    private static MethodNode helper(MethodNode original, boolean receiver, String name, Type returnType) {
+    /** A local may be written inside one fragment, but its value cannot flow into another helper. */
+    private static void checkLocalDependencies(AbstractInsnNode[] code, Frame<SourceValue>[] frames,
+                                                int boundary, List<Integer> stores, boolean constructor)
+            throws Lowering.Unsupported {
+        Set<AbstractInsnNode> previous = Collections.newSetFromMap(new IdentityHashMap<>());
+        int start = boundary;
+        for (int part = 0; part <= stores.size(); part++) {
+            int end = part == stores.size() ? code.length : stores.get(part);
+            for (int i = start; i < end; i++) {
+                int op = code[i].getOpcode();
+                if (frames[i] == null) continue;
+                int read;
+                if (op == IINC) read = ((IincInsnNode) code[i]).var;
+                else if (op >= ILOAD && op <= ALOAD) read = ((VarInsnNode) code[i]).var;
+                else continue;
+                if (!Collections.disjoint(previous, frames[i].getLocal(read).insns))
+                    throw new Lowering.Unsupported("final field computation carries a live local across its boundary");
+            }
+            for (int i = start; i < end; i++) {
+                int slot = writtenLocal(code[i]);
+                if (slot < 0) continue;
+                if (constructor && slot == 0)
+                    throw new Lowering.Unsupported("initializer changes the receiver local");
+                previous.add(code[i]);
+            }
+            start = end + 1;
+        }
+    }
+
+    // Java 25 permits a constructor prologue to compute locals before the this/super invocation.
+    // Pass live primitive slots in their original order so bytecode local indices stay valid.
+    private static Type[] parameters(MethodNode method, AbstractInsnNode[] code, Frame<SourceValue>[] frames,
+                                     int boundary, boolean receiver) throws Lowering.Unsupported {
+        Type[] args = Type.getArgumentTypes(method.desc);
+        int first = receiver ? 1 : 0;
+        for (Type arg : args) first += arg.getSize();
+        if (first == method.maxLocals || boundary == 0) return args;
+        Frame<SourceValue> entry = frames[boundary];
+        int last = first - 1;
+        for (int i = boundary; i < code.length; i++) {
+            if (frames[i] == null) continue;
+            int op = code[i].getOpcode();
+            int slot;
+            if (op == IINC) slot = ((IincInsnNode) code[i]).var;
+            else if (op >= ILOAD && op <= ALOAD) slot = ((VarInsnNode) code[i]).var;
+            else continue;
+            if (slot >= first && !Collections.disjoint(entry.getLocal(slot).insns, frames[i].getLocal(slot).insns))
+                last = Math.max(last, slot);
+        }
+        if (last < first) return args;
+        List<Type> expanded = new ArrayList<>();
+        Collections.addAll(expanded, args);
+        for (int slot = first; slot <= last;) {
+            Type type = null;
+            for (AbstractInsnNode write : entry.getLocal(slot).insns) {
+                Type candidate;
+                switch (write.getOpcode()) {
+                    case IINC: case ISTORE: candidate = Type.INT_TYPE; break;
+                    case LSTORE: candidate = Type.LONG_TYPE; break;
+                    case FSTORE: candidate = Type.FLOAT_TYPE; break;
+                    case DSTORE: candidate = Type.DOUBLE_TYPE; break;
+                    default: throw new Lowering.Unsupported("unsupported initializer prefix local at slot " + slot);
+                }
+                if (type != null && !type.equals(candidate))
+                    throw new Lowering.Unsupported("ambiguous initializer prefix local at slot " + slot);
+                type = candidate;
+            }
+            if (type == null || slot + type.getSize() > 255)
+                throw new Lowering.Unsupported("cannot forward initializer prefix local at slot " + slot);
+            expanded.add(type);
+            slot += type.getSize();
+        }
+        return expanded.toArray(new Type[0]);
+    }
+
+    private static MethodNode helper(MethodNode original, boolean receiver, String name, Type returnType, Type[] parameters) {
         MethodNode helper = new MethodNode(ASM9, ACC_PRIVATE | ACC_SYNTHETIC | (receiver ? 0 : ACC_STATIC),
-                name, Type.getMethodDescriptor(returnType, Type.getArgumentTypes(original.desc)), null, null);
+                name, Type.getMethodDescriptor(returnType, parameters), null, null);
         helper.maxStack = original.maxStack;
         helper.maxLocals = original.maxLocals;
         return helper;
@@ -184,11 +266,11 @@ final class InitializerTail implements Opcodes {
         return generated;
     }
 
-    private static int appendCall(ClassNode owner, MethodNode source, MethodNode wrapper, MethodNode helper,
+    private static int appendCall(ClassNode owner, MethodNode wrapper, MethodNode helper,
                                   boolean constructor) {
         int local = 0;
         if (constructor) wrapper.instructions.add(new VarInsnNode(ALOAD, local++));
-        for (Type argument : Type.getArgumentTypes(source.desc)) {
+        for (Type argument : Type.getArgumentTypes(helper.desc)) {
             wrapper.instructions.add(new VarInsnNode(argument.getOpcode(ILOAD), local));
             local += argument.getSize();
         }
@@ -255,12 +337,6 @@ final class InitializerTail implements Opcodes {
             if (opcode >= 0 && opcode != NOP && opcode != RETURN) return true;
         }
         return false;
-    }
-
-    private static int arguments(String descriptor, boolean receiver) {
-        int size = receiver ? 1 : 0;
-        for (Type arg : Type.getArgumentTypes(descriptor)) size += arg.getSize();
-        return size;
     }
 
     private static int writtenLocal(AbstractInsnNode node) {

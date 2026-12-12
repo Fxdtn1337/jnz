@@ -10,12 +10,12 @@ import org.objectweb.asm.tree.MethodNode;
 public final class MethodSelector {
     private final List<String> includes, excludes;
 
-    MethodSelector(String include, String exclude) {
+    public MethodSelector(String include, String exclude) {
         includes = split(include);
         excludes = split(exclude);
     }
 
-    boolean accepts(ClassNode owner, MethodNode method) {
+    public boolean accepts(ClassNode owner, MethodNode method) {
         return (includes.isEmpty() || matches(includes, owner, method))
                 && !matches(excludes, owner, method);
     }

@@ -12,24 +12,32 @@ public final class Bootstrap {
     }
 
     public static synchronized void bind(Class<?> owner, int classId, MethodHandles.Lookup lookup) {
+        bind(owner, classId, lookup, owner);
+    }
+
+    public static synchronized void bind(Class<?> owner, int classId, MethodHandles.Lookup lookup, Class<?> binding) {
         try {
+            JarIntegrity.verifyOnce();
+            if (binding != owner && (!owner.isInterface() || binding.getClassLoader() != owner.getClassLoader()
+                    || !binding.getName().equals(owner.getName() + "$JnzMethods$" + classId)))
+                throw new LinkageError("Invalid interface binding");
             SymbolicLinks.register(owner, lookup);
-            BindingCache.bind(owner, classId);
+            BindingCache.bind(binding, classId);
         } catch (Exception error) {
             throw BindingFailure.describe(owner, error);
         }
     }
 
-    public static MethodHandle resolve(Class<?> caller, int opcode, String owner, String name, String descriptor)
+    private static MethodHandle resolve(Class<?> caller, int opcode, String owner, String name, String descriptor)
             throws Throwable {
         return SymbolicLinks.resolve(caller, opcode, owner, name, descriptor);
     }
 
-    public static Object execute(MethodHandle target, long[] values, Object[] objects) throws Throwable {
+    private static Object execute(MethodHandle target, long[] values, Object[] objects) throws Throwable {
         return SymbolicLinks.execute(target, values, objects);
     }
 
-    public static long unbox(Object value, char type) {
+    private static long unbox(Object value, char type) {
         return SymbolicLinks.unbox(value, type);
     }
 }

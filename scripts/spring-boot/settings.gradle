@@ -1,0 +1,11 @@
+pluginManagement {
+    repositories {
+        if (providers.gradleProperty('boot3').isPresent()) mavenCentral()
+        else gradlePluginPortal()
+    }
+    plugins {
+        id 'org.springframework.boot' version (providers.gradleProperty('boot3').isPresent() ? '3.3.5' : '2.7.18')
+    }
+}
+
+rootProject.name = 'boot-probe'

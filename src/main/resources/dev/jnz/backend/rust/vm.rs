@@ -27,6 +27,7 @@ pub struct Program {
     pub id: u32,
     pub locals: u32,
     pub stack: u32,
+    pub direct: u32,
     pub body: Bytes,
     pub links: Bytes,
     pub handlers: Bytes,
@@ -67,6 +68,7 @@ extern "C" {
 
 pub struct Vm<'a> {
     context: *mut c_void,
+    constants: &'a [u8],
     locals: &'a mut [u64],
     stack: &'a mut [u64],
     len: usize,
@@ -79,11 +81,18 @@ impl<'a> Vm<'a> {
     pub unsafe fn for_frame(frame: &'a mut Frame) -> Self {
         Self {
             context: frame.context,
+            constants: slice::from_raw_parts(frame.body.ptr, frame.body.len),
             locals: slice::from_raw_parts_mut(frame.locals, frame.local_count),
             stack: slice::from_raw_parts_mut(frame.stack, frame.stack_count),
             len: 0,
             pc: 0,
         }
+    }
+
+    #[inline]
+    pub(crate) fn constant(&self, slot: usize) -> Result<u64, i32> {
+        let bytes = self.constants.chunks_exact(8).nth(slot).ok_or(INVALID)?;
+        Ok(u64::from_le_bytes(bytes.try_into().map_err(|_| INVALID)?))
     }
 
     pub(crate) fn push(&mut self, value: u64) -> Result<(), i32> {
@@ -95,6 +104,29 @@ impl<'a> Vm<'a> {
     pub(crate) fn pop(&mut self) -> Result<u64, i32> {
         self.len = self.len.checked_sub(1).ok_or(INVALID)?;
         Ok(self.stack[self.len])
+    }
+
+    #[inline]
+    fn shuffle(&mut self, op: u8, top: usize, below: usize) -> Result<(), i32> {
+        if !(1..=2).contains(&top) || below > 2 || self.len < top + below {
+            return Err(INVALID);
+        }
+        if op == 88 {
+            self.len -= top;
+        } else if op == 95 {
+            if self.len < 2 { return Err(INVALID); }
+            self.stack.swap(self.len - 1, self.len - 2);
+        } else {
+            if self.stack.len() - self.len < top { return Err(INVALID); }
+            let base = self.len - top - below;
+            // [lower, top] -> [top, lower, top]. The moved tail supplies the new prefix.
+            self.stack.copy_within(base..self.len, base + top);
+            if below != 0 {
+                self.stack.copy_within(self.len..self.len + top, base);
+            }
+            self.len += top;
+        }
+        Ok(())
     }
 
     #[inline]
@@ -169,6 +201,7 @@ impl<'a> Vm<'a> {
             21..=25 => self.load(x as usize)?,
             54..=58 => self.store(x as usize)?,
             87 => { self.pop()?; }
+            88 | 90..=95 => self.shuffle(op, x as usize, y as usize)?,
             89 => {
                 let value = self.pop()?;
                 self.push(value)?;
@@ -245,6 +278,7 @@ impl<'a> Execution<'a> {
         let (seed, code) = body.split_at(SEED_BYTES);
         let vm = Vm {
             context: frame.context,
+            constants: &[],
             locals: slice::from_raw_parts_mut(frame.locals, frame.local_count),
             stack: slice::from_raw_parts_mut(frame.stack, frame.stack_count),
             len: 0,

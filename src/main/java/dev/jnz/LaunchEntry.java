@@ -28,6 +28,7 @@ public final class LaunchEntry {
     private static final String MANIFEST = "META-INF/MANIFEST.MF";
     private static final String ECLIPSE = "org.eclipse.jdt.internal.jarinjarloader.JarRsrcLoader";
     private static final String ECLIPSE_MAIN = "Rsrc-Main-Class";
+    private static final String BOOT_MAIN = "Start-Class";
     private static final String MAIN = "main";
     private static final String ARGS = "([Ljava/lang/String;)V";
     private static final String NO_ARGS = "()V";
@@ -40,16 +41,17 @@ public final class LaunchEntry {
 
     private final String manifestPath;
     private final Manifest manifest;
-    private final boolean rewrite, eclipse;
+    private final boolean rewrite;
+    private final String mainAttribute;
     private final List<Target> targets;
 
-    private LaunchEntry(String binaryName, String launcher, boolean required, boolean rewrite, boolean eclipse,
+    private LaunchEntry(String binaryName, String launcher, boolean required, boolean rewrite, String mainAttribute,
                         String manifestPath, Manifest manifest, List<Target> targets, String problem) {
         this.binaryName = binaryName;
         this.launcher = launcher;
         this.required = required;
         this.rewrite = rewrite;
-        this.eclipse = eclipse;
+        this.mainAttribute = mainAttribute;
         this.manifestPath = manifestPath;
         this.manifest = manifest;
         this.targets = targets;
@@ -65,23 +67,28 @@ public final class LaunchEntry {
                 : new Manifest(new ByteArrayInputStream(entries.get(manifestPath)));
         Attributes attributes = manifest.getMainAttributes();
         String launcher = trim(attributes.getValue(Attributes.Name.MAIN_CLASS));
-        boolean eclipse = ECLIPSE.equals(launcher);
-        String declared = eclipse ? trim(attributes.getValue(ECLIPSE_MAIN)) : launcher;
+        JarLayout jar = JarLayout.detect(entries);
+        if (jar == JarLayout.SPRING_BOOT && launcher == null && selection != null)
+            throw new IOException("Spring Boot 清单缺少启动器 Main-Class，无法指定应用入口");
+        String mainAttribute = jar == JarLayout.SPRING_BOOT ? BOOT_MAIN
+                : ECLIPSE.equals(launcher) ? ECLIPSE_MAIN : Attributes.Name.MAIN_CLASS.toString();
+        boolean delegated = !Attributes.Name.MAIN_CLASS.toString().equals(mainAttribute);
+        String declared = trim(attributes.getValue(mainAttribute));
         boolean required = selection != null;
         boolean override = required && !selection.equalsIgnoreCase("auto");
         String binaryName = override ? selection.trim().replace('/', '.') : declared;
 
         if (binaryName == null) {
-            if (required) throw new IOException("JAR 未声明应用主类，请用 --main-class 指定类名");
+            if (required) throw new IOException("JAR 未声明应用主类 " + mainAttribute + "，请用 --main-class 指定类名");
             return null;
         }
         boolean rewrite = override && !binaryName.equals(declared);
-        boolean multiRelease = "true".equalsIgnoreCase(attributes.getValue("Multi-Release"));
+        boolean multiRelease = jar == JarLayout.PLAIN && "true".equalsIgnoreCase(attributes.getValue("Multi-Release"));
         List<Target> targets = new ArrayList<>();
-        String problem = validName(binaryName) && !(eclipse && ECLIPSE.equals(binaryName)) ? null : "无效的应用主类";
+        String problem = validName(binaryName) && !(delegated && binaryName.equals(launcher)) ? null : "无效的应用主类";
         if (problem == null) {
             try {
-                targets = new Resolver(entries, multiRelease).find(binaryName.replace('.', '/'), eclipse);
+                targets = new Resolver(entries, jar.classRoot, multiRelease).find(binaryName.replace('.', '/'), delegated);
                 if (targets.isEmpty()) problem = "未找到包内可启动的 main 方法";
             } catch (IllegalArgumentException | IndexOutOfBoundsException error) {
                 problem = "无法解析主类或其父类";
@@ -90,7 +97,7 @@ public final class LaunchEntry {
             }
         }
         if (required && problem != null) throw new IOException("主类 " + binaryName + "，" + problem);
-        return new LaunchEntry(binaryName, eclipse ? launcher : binaryName, required, rewrite, eclipse,
+        return new LaunchEntry(binaryName, delegated ? launcher : binaryName, required, rewrite, mainAttribute,
                 manifestPath, manifest, targets, problem);
     }
 
@@ -141,8 +148,7 @@ public final class LaunchEntry {
         Attributes attributes = manifest.getMainAttributes();
         if (attributes.getValue(Attributes.Name.MANIFEST_VERSION) == null)
             attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
-        if (eclipse) attributes.putValue(ECLIPSE_MAIN, binaryName);
-        else attributes.put(Attributes.Name.MAIN_CLASS, binaryName);
+        attributes.putValue(mainAttribute, binaryName);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         manifest.write(output);
         if (manifestPath != null && !MANIFEST.equals(manifestPath)) entries.remove(manifestPath);
@@ -186,11 +192,13 @@ public final class LaunchEntry {
 
     private static final class Resolver {
         private final Map<String, byte[]> entries;
+        private final String classRoot;
         private final NavigableSet<Integer> overlays = new TreeSet<>();
         private final Map<String, ClassNode> classes = new HashMap<>();
 
-        Resolver(Map<String, byte[]> entries, boolean multiRelease) {
+        Resolver(Map<String, byte[]> entries, String classRoot, boolean multiRelease) {
             this.entries = entries;
+            this.classRoot = classRoot;
             if (!multiRelease) return;
             for (String entry : entries.keySet()) {
                 if (!entry.startsWith(VERSIONED) || !entry.endsWith(".class")) continue;
@@ -203,7 +211,7 @@ public final class LaunchEntry {
             }
         }
 
-        List<Target> find(String type, boolean eclipse) throws IOException {
+        List<Target> find(String type, boolean delegated) throws IOException {
             Set<Integer> checkpoints = new TreeSet<>(overlays);
             checkpoints.add(8);
             checkpoints.add(MODERN_MAIN);
@@ -222,7 +230,7 @@ public final class LaunchEntry {
                     if (!found.isEmpty()) throw new IOException("覆盖主类 " + entry + " 需要更高版本的 Java");
                     continue;
                 }
-                boolean modern = !eclipse && release >= MODERN_MAIN;
+                boolean modern = !delegated && release >= MODERN_MAIN;
                 Target target = declaredOrInherited(type, release, ARGS, true, modern);
                 if (target == null && modern)
                     target = declaredOrInherited(type, release, ARGS, false, true);
@@ -265,7 +273,7 @@ public final class LaunchEntry {
         }
 
         private String entryOf(String type, int release) {
-            String path = type + ".class";
+            String path = classRoot + type + ".class";
             for (int overlay : overlays.headSet(release, true).descendingSet()) {
                 String candidate = VERSIONED + overlay + "/" + path;
                 if (entries.containsKey(candidate)) return candidate;

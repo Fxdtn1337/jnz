@@ -2,6 +2,12 @@ package dev.jnz.runtime;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 public final class DigestCodec {
     private DigestCodec() {}
@@ -12,6 +18,23 @@ public final class DigestCodec {
     }
 
     public static byte[] hash(byte[] bytes) { return sha256().digest(bytes); }
+
+    /** 定长字段限定名称和内容的边界，后续直接输入解压后的条目字节。 */
+    public static void entryHeader(MessageDigest digest, String name, long length) {
+        byte[] path = name.getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(12).putInt(path.length).putLong(length).array());
+        digest.update(path);
+    }
+
+    public static byte[] hash(Path file) throws IOException {
+        MessageDigest digest = sha256();
+        byte[] bytes = new byte[65536];
+        try (InputStream in = Files.newInputStream(file)) {
+            int length;
+            while ((length = in.read(bytes)) != -1) digest.update(bytes, 0, length);
+        }
+        return digest.digest();
+    }
 
     public static String hex(byte[] bytes) {
         StringBuilder out = new StringBuilder(bytes.length * 2);

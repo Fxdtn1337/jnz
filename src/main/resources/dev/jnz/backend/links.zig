@@ -63,6 +63,11 @@ pub const Context = struct {
     handles: []jni.Ref = &.{},
     runtime_name: [*:0]const u8 = "",
     runtime_method: [*:0]const u8 = "",
+    runtime_class: jni.Ref = null,
+    object_class: jni.Ref = null,
+    resolve_id: jni.Ref = null,
+    execute_id: jni.Ref = null,
+    unbox_id: jni.Ref = null,
     next_sweep: usize = 16,
 
     pub fn open(env: jni.Env, id: u32, blob: []const u8, key: *const [32]u8) !Context {
@@ -100,6 +105,8 @@ pub const Context = struct {
         if (self.owner != null) {
             const drop = jni.entry(*const fn (jni.Env, jni.Ref) callconv(.c) void, self.env, 23);
             drop(self.env, self.owner);
+            if (self.runtime_class != null) drop(self.env, self.runtime_class);
+            if (self.object_class != null) drop(self.env, self.object_class);
         }
         if (self.plain.len > 0) {
             std.crypto.secureZero(u8, self.plain);
@@ -173,7 +180,24 @@ pub const Context = struct {
         return &self.member_ids[index];
     }
 
-    fn resolve(self: *Context, operation: Call, runtime: jni.Ref) !jni.Ref {
+    // Keep these two references in the outer JNI frame, never in the per-call frame.
+    fn prepareSymbols(self: *Context) !void {
+        const find = jni.entry(*const fn (jni.Env, [*:0]const u8) callconv(.c) jni.Ref, self.env, 6);
+        if (self.runtime_class == null)
+            self.runtime_class = find(self.env, self.runtime_name) orelse return error.PendingException;
+        if (self.object_class == null)
+            self.object_class = find(self.env, "java/lang/Object") orelse return error.PendingException;
+    }
+
+    fn runtimeId(self: *Context, slot: *jni.Ref, signature: [*:0]const u8) !jni.Ref {
+        if (slot.* == null) {
+            const get = jni.entry(*const fn (jni.Env, jni.Ref, [*:0]const u8, [*:0]const u8) callconv(.c) jni.Ref, self.env, 113);
+            slot.* = get(self.env, self.runtime_class, self.runtime_method, signature) orelse return error.PendingException;
+        }
+        return slot.*;
+    }
+
+    fn resolve(self: *Context, operation: Call) !jni.Ref {
         if (self.handles.len == 0) {
             self.handles = try allocator.alloc(jni.Ref, std.mem.readInt(u32, self.plain[0..4], .little));
             @memset(self.handles, null);
@@ -181,15 +205,14 @@ pub const Context = struct {
         const slot = &self.handles[operation.index];
         if (slot.* != null) return slot.*;
         const env = self.env;
-        const get = jni.entry(*const fn (jni.Env, jni.Ref, [*:0]const u8, [*:0]const u8) callconv(.c) jni.Ref, env, 113);
-        const id = get(env, runtime, self.runtime_method, "(Ljava/lang/Class;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/invoke/MethodHandle;") orelse return error.PendingException;
+        const id = try self.runtimeId(&self.resolve_id, "(Ljava/lang/Class;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/invoke/MethodHandle;");
         const string = jni.entry(*const fn (jni.Env, [*:0]const u8) callconv(.c) jni.Ref, env, 167);
         const owner = string(env, operation.symbolic_owner) orelse return error.PendingException;
         const name = string(env, operation.name) orelse return error.PendingException;
         const descriptor = string(env, operation.descriptor) orelse return error.PendingException;
         const args = [_]Value{ .{ .l = self.owner }, .{ .i = operation.symbolic_opcode }, .{ .l = owner }, .{ .l = name }, .{ .l = descriptor } };
         const call = jni.entry(*const fn (jni.Env, jni.Ref, jni.Ref, [*]const Value) callconv(.c) jni.Ref, env, 116);
-        const local = call(env, runtime, id, &args);
+        const local = call(env, self.runtime_class, id, &args);
         if (jni.hasException(env)) return error.PendingException;
         if (local == null) return error.InvalidCode;
         const keep = jni.entry(*const fn (jni.Env, jni.Ref) callconv(.c) jni.Ref, env, 21);
@@ -203,17 +226,14 @@ pub const Context = struct {
             if (values[0] == 0) return 0;
         }
         const env = self.env;
-        const find = jni.entry(*const fn (jni.Env, [*:0]const u8) callconv(.c) jni.Ref, env, 6);
-        const runtime = find(env, self.runtime_name) orelse return error.PendingException;
-        const handle = try self.resolve(operation, runtime);
-        const object_class = find(env, "java/lang/Object") orelse return error.PendingException;
+        const handle = try self.resolve(operation);
         const longs = jni.entry(*const fn (jni.Env, i32) callconv(.c) jni.Ref, env, 180);
         const objects = jni.entry(*const fn (jni.Env, i32, jni.Ref, jni.Ref) callconv(.c) jni.Ref, env, 172);
         const set_longs = jni.entry(*const fn (jni.Env, jni.Ref, i32, i32, [*]const u64) callconv(.c) void, env, 212);
         const set_object = jni.entry(*const fn (jni.Env, jni.Ref, i32, jni.Ref) callconv(.c) void, env, 174);
         const count: i32 = @intCast(values.len);
         const raw = longs(env, count) orelse return error.PendingException;
-        const refs = objects(env, count, object_class, null) orelse return error.PendingException;
+        const refs = objects(env, count, self.object_class, null) orelse return error.PendingException;
         if (count != 0) {
             set_longs(env, raw, 0, count, values.ptr);
             if (jni.hasException(env)) return error.PendingException;
@@ -223,19 +243,18 @@ pub const Context = struct {
             set_object(env, refs, @intCast(i), asRef(value));
             if (jni.hasException(env)) return error.PendingException;
         }
-        const get = jni.entry(*const fn (jni.Env, jni.Ref, [*:0]const u8, [*:0]const u8) callconv(.c) jni.Ref, env, 113);
-        const execute = get(env, runtime, self.runtime_method, "(Ljava/lang/invoke/MethodHandle;[J[Ljava/lang/Object;)Ljava/lang/Object;") orelse return error.PendingException;
+        const execute = try self.runtimeId(&self.execute_id, "(Ljava/lang/invoke/MethodHandle;[J[Ljava/lang/Object;)Ljava/lang/Object;");
         const call = jni.entry(*const fn (jni.Env, jni.Ref, jni.Ref, [*]const Value) callconv(.c) jni.Ref, env, 116);
         const args = [_]Value{ .{ .l = handle }, .{ .l = raw }, .{ .l = refs } };
-        const boxed = call(env, runtime, execute, &args);
+        const boxed = call(env, self.runtime_class, execute, &args);
         if (jni.hasException(env)) return error.PendingException;
         if (operation.result == 'V') return null;
         if (operation.result == 'L') return fromRef(boxed);
         if (boxed == null) return error.InvalidCode;
-        const unbox = get(env, runtime, self.runtime_method, "(Ljava/lang/Object;C)J") orelse return error.PendingException;
+        const unbox = try self.runtimeId(&self.unbox_id, "(Ljava/lang/Object;C)J");
         const call_long = jni.entry(*const fn (jni.Env, jni.Ref, jni.Ref, [*]const Value) callconv(.c) i64, env, 134);
         const result_args = [_]Value{ .{ .l = boxed }, .{ .c = operation.result } };
-        return @bitCast(call_long(env, runtime, unbox, &result_args));
+        return @bitCast(call_long(env, self.runtime_class, unbox, &result_args));
     }
 
     fn method(self: *Context, operation: Call, values: []const u64) !?u64 {
@@ -284,6 +303,8 @@ pub const Context = struct {
 
     pub fn invoke(self: *Context, operation: Call, values: []const u64) !?u64 {
         if (values.len != operation.params.len) return error.InvalidCode;
+        if ((operation.mode == 6 or operation.mode == 7) and self.object_class == null)
+            try self.prepareSymbols();
         const push = jni.entry(*const fn (jni.Env, i32) callconv(.c) i32, self.env, 19);
         const pop = jni.entry(*const fn (jni.Env, jni.Ref) callconv(.c) jni.Ref, self.env, 20);
         if (operation.result == 'L') {

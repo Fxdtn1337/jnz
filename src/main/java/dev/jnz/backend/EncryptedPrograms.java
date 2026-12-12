@@ -66,11 +66,19 @@ final class EncryptedPrograms {
         if (p.handlers.length > 0) writeHandlers(p.id, layout.handlers, directory);
     }
 
+    void writeConstants(Program p, DirectConstants constants, Path directory) throws IOException {
+        if (constants.isEmpty()) return;
+        byte[] nonce = littleEndian(12).put(noncePrefix).putInt(p.id).array();
+        nonce[0] ^= 0x10;
+        byte[] aad = littleEndian(16).putInt(p.id).putInt(p.maxLocals).putInt(p.maxStack).putInt(1).array();
+        seal(constants.encode(), nonce, aad, directory.resolve("c" + p.id + ".bin"));
+    }
+
     void writeNames(List<Program> methods, Path directory) throws IOException {
-        int id = methods.get(0).id;
+        int id = methods.get(0).classId;
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         for (Program p : methods) {
-            for (String text : Arrays.asList(p.name, p.desc)) {
+            for (String text : Arrays.asList(p.nativeName, p.nativeDesc)) {
                 writeJniString(bytes, text);
             }
         }

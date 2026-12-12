@@ -6,10 +6,12 @@ import java.util.*;
 import java.util.zip.*;
 
 final class Archive {
+    final Map<String, byte[]> entries = new LinkedHashMap<>();
+    private final Map<String, String> comments = new HashMap<>();
     private Archive() {}
 
-    static Map<String, byte[]> read(Path path) throws IOException {
-        Map<String, byte[]> entries = new LinkedHashMap<String, byte[]>();
+    static Archive read(Path path) throws IOException {
+        Archive archive = new Archive();
         try (ZipFile zip = new ZipFile(path.toFile())) {
             Enumeration<? extends ZipEntry> all = zip.entries();
             while (all.hasMoreElements()) {
@@ -20,11 +22,12 @@ final class Archive {
                     int n;
                     while ((n = in.read(buffer)) != -1) bytes.write(buffer, 0, n);
                 }
-                if (entries.put(entry.getName(), bytes.toByteArray()) != null)
+                if (entry.getComment() != null) archive.comments.put(entry.getName(), entry.getComment());
+                if (archive.entries.put(entry.getName(), bytes.toByteArray()) != null)
                     throw new IOException("输入包含重复条目 " + entry.getName());
             }
         }
-        return entries;
+        return archive;
     }
 
     static void checkWritable(Map<String, byte[]> entries) throws IOException {
@@ -32,7 +35,7 @@ final class Archive {
             String upper = name.toUpperCase(Locale.ROOT);
             if (upper.matches("META-INF/(SIG-[^/]*|[^/]+[.](SF|RSA|DSA|EC))"))
                 throw new IOException("输入 JAR 包含签名，请使用签名前的构建产物 " + name);
-            String base = name.replaceFirst("^META-INF/versions/[0-9]+/", "");
+            String base = name.replaceFirst("^(?:BOOT-INF/classes/)?(?:META-INF/versions/[0-9]+/)?", "");
             if (base.startsWith("dev/jnz/runtime/") || base.startsWith("META-INF/jnz/"))
                 throw new IOException("输入已使用 jnative-zig 运行时命名空间 " + name);
         }
@@ -51,7 +54,7 @@ final class Archive {
         } finally { Files.deleteIfExists(temp); }
     }
 
-    static void writeJar(Path dest, final Map<String, byte[]> entries) throws IOException {
+    void writeJar(Path dest) throws IOException {
         publish(dest, stream -> {
             try (ZipOutputStream zip = new ZipOutputStream(stream)) {
                 // 将 manifest 置于首位，兼容 JarInputStream 的顺序读取方式。
@@ -60,8 +63,18 @@ final class Archive {
                 for (String name : names) {
                     ZipEntry entry = new ZipEntry(name);
                     entry.setTime(315532800000L);
+                    // Boot 按偏移直接读取嵌套依赖，并用条目注释标记 requiresUnpack。
+                    entry.setComment(comments.get(name));
+                    byte[] data = entries.get(name);
+                    if (name.startsWith("BOOT-INF/lib/") && !entry.isDirectory()) {
+                        CRC32 crc = new CRC32();
+                        crc.update(data);
+                        entry.setMethod(ZipEntry.STORED);
+                        entry.setSize(data.length);
+                        entry.setCrc(crc.getValue());
+                    }
                     zip.putNextEntry(entry);
-                    zip.write(entries.get(name));
+                    zip.write(data);
                     zip.closeEntry();
                 }
             }

@@ -9,3 +9,6 @@ tests/
 .idea/
 test_aes.jar
 test_aes-native.jar
+/demo/SnakeGame-native.jar
+/demo/SnakeGame-native.jar.build/
+/demo/SnakeGame-native.jar.reports/

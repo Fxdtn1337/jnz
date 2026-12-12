@@ -19,6 +19,8 @@ final class Options {
             if (!token.startsWith("--")) throw new IllegalArgumentException("选项格式错误 " + token);
             int equals = token.indexOf('=');
             String name = token.substring(2, equals == -1 ? token.length() : equals);
+            if (command.equals("verify") && !allowed.contains(name))
+                throw new IllegalArgumentException("未知选项 " + token);
             if (token.equals("--no-strict")) {
                 putOnce(overrides, "strict", "false");
                 continue;
