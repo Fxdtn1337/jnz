@@ -12,6 +12,7 @@ J2Rust 把 JAR 里的 Java 方法编译成 Rust 和 JNI 动态库。构建完成
 
 | 版本 | 说明 |
 | --- | --- |
+| `2.2.1` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.2.1)。检查方法时显示进度并支持取消，降低大资源包的内存占用，支持旧版 Eclipse 启动类。 |
 | `2.2.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.2.0)。新增「直输 DLL」，可在一个 JAR 中交付完整动态库。 |
 | `2.1.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.1.0)。支持 Spring Boot 可执行 JAR、外置动态库和交付核验，新增独立字节码混淆命令并更新桌面工作台。 |
 | `2.0.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.0.0)。普通方法调用、字段访问和类型操作通过共享运行时解析，减少转换后业务类中的 JVM 链接桥。 |
@@ -33,6 +34,8 @@ java -jar out\j2rust.jar
 ```
 
 直接运行 JAR 会打开桌面工作台。原来的 `gui` 命令也可使用，命令行帮助用 `--help` 查看。
+
+点击「检查方法」后，底部显示当前阶段、条目进度和用时。可以切换页面或点击「取消检查」。取消会在当前处理步骤结束后生效，并保留上一次写出的报告。检查时只读取类文件、清单和其他条目名称，构建时才读取完整资源。
 
 打开「编译环境」，点选一个或多个目标平台。Windows、Linux GNU、Linux musl 和 macOS 均提供 x64、ARM64 两种架构。默认跟随本机，点击「仅本机」恢复默认，点击「全选」选择全部 8 个目标。配置文件仍使用逗号分隔的 `targets` 列表。
 
@@ -278,6 +281,7 @@ java -jar out\j2rust.jar build --input demo\SnakeGame.jar --output out\SnakeGame
 打包时，ASM 注入 Loader 运行时类及每组独立的 JNI 桥。每次构建重新计算资源命名空间和分片名。Loader 校验并重组各编码分片，再交由 JVM 的标准加载入口处理。
 
 - 默认报告位于 `<输出 JAR>.reports/frontend-skips.json`，可查各方法的 JVM 链接桩数量、跳过原因、初始化器保留指令数和常量池重建统计。
+- `jvmOnly` 单列只调用无参 `this()` 或 `super()` 后直接返回的构造器。这些构造器保留在 JVM 中，不计入原生方法或跳过项。旧版 Eclipse 启动器的普通方法也会逐个检查。
 - `preObfuscation` 与 `loaderObfuscation` 分别记录输入方法和生成的 Loader 模板。仅实际打包时才有 Loader 计数。`numbers`、`arithmetic`、`bitwise`、`increments`、`comparisons`、`switches` 统计各类指令，`localSlots` 统计换位的槽数。`jumps` 和 `dispatchers` 分别统计重定向跳边和生成的分派块。
 - `mixedLiterals` 中的每个字符串同时计入 `aesLiterals`、`chachaLiterals` 和 `xorLiterals`，三项不能相加当作总量。`splitLiterals` 统计拆成多段的长字符串。转换范围是选中方法内的非空 `LDC`，字段常量、注解、资源和动态拼接配方可能仍含明文。Loader 自身的解码器避免递归加密。还原材料随程序一起交付，敏感密钥应保留在可信服务端。
 - `preObfuscation.oversizedMethods` 统计预处理后可能超过 JVM 代码长度上限的方法。这些方法继续使用原始字节码参与转换，最终状态见 `methods` 和 `skips`。

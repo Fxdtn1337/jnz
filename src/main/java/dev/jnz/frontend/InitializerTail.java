@@ -54,6 +54,27 @@ final class InitializerTail implements Opcodes {
         this.retainedInstructions = retainedInstructions;
     }
 
+    /** Only the mandatory no-argument delegation is exempt. Other prefixes may have side effects. */
+    static boolean onlyDelegates(ClassNode owner, MethodNode method) {
+        if (!method.name.equals("<init>") || !method.tryCatchBlocks.isEmpty()
+                || (method.attrs != null && !method.attrs.isEmpty())) return false;
+        int step = 0;
+        for (AbstractInsnNode node : method.instructions) {
+            int op = node.getOpcode();
+            if (op < 0) continue;
+            if (step == 0) {
+                if (op != ALOAD || ((VarInsnNode) node).var != 0) return false;
+            } else if (step == 1) {
+                if (op != INVOKESPECIAL) return false;
+                MethodInsnNode call = (MethodInsnNode) node;
+                if (!call.name.equals("<init>") || !call.desc.equals("()V")
+                        || !(call.owner.equals(owner.superName) || call.owner.equals(owner.name))) return false;
+            } else if (step != 2 || op != RETURN) return false;
+            step++;
+        }
+        return step == 3;
+    }
+
     static InitializerTail plan(ClassNode owner, MethodNode method, String helperName, Set<String> occupied,
                                 boolean moveFinalValues) throws Lowering.Unsupported {
         if (method.attrs != null && !method.attrs.isEmpty())

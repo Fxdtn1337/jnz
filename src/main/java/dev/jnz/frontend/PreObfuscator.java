@@ -1,6 +1,7 @@
 package dev.jnz.frontend;
 
 import dev.jnz.JarLayout;
+import dev.jnz.InspectionProgress;
 import dev.jnz.pack.Bundle;
 import dev.jnz.protect.BytecodePass;
 import dev.jnz.protect.ClassMask;
@@ -48,6 +49,13 @@ public final class PreObfuscator {
     public static Stats apply(Map<String, byte[]> entries, String includes, String excludes, Bundle.Layout layout,
                               String flowProfile, String cipher, BiPredicate<String, MethodNode> nativeLiterals,
                               Set<BytecodePass> instructions) {
+        return apply(entries, includes, excludes, layout, flowProfile, cipher, nativeLiterals, instructions,
+                InspectionProgress.NONE);
+    }
+
+    public static Stats apply(Map<String, byte[]> entries, String includes, String excludes, Bundle.Layout layout,
+                              String flowProfile, String cipher, BiPredicate<String, MethodNode> nativeLiterals,
+                              Set<BytecodePass> instructions, InspectionProgress progress) {
         if (!"off".equals(flowProfile) && !"balanced".equals(flowProfile) && !"strong".equals(flowProfile))
             throw new IllegalArgumentException("flow-profile 必须为 off、balanced 或 strong");
         if (!"off".equals(cipher) && !"xor".equals(cipher) && !"aes".equals(cipher)
@@ -59,7 +67,9 @@ public final class PreObfuscator {
         MethodSelector selector = new MethodSelector(includes, excludes);
         Handle bsm = new Handle(H_INVOKESTATIC, layout.literalOwner(), layout.literalBootstrap(), BOOTSTRAP, false);
         JarLayout jar = JarLayout.detect(entries);
+        int position = 0;
         for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+            progress.update("预处理字节码", position++, entries.size());
             byte[] input = entry.getValue();
             if (!jar.applicationClass(entry.getKey()) || input.length < 8) continue;
             int major = (input[6] & 255) << 8 | input[7] & 255;

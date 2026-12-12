@@ -35,10 +35,13 @@ public final class Main {
 
     public interface InspectionListener {
         void inspected(int methods, int initializers, int skipped);
+        default void progress(String stage, int position, int total) {}
+        default void beforeReport() {}
         default void reportPublished(Path file) {}
     }
 
     private static void publishReport(Path file, byte[] json, InspectionListener listener) throws IOException {
+        listener.beforeReport();
         Archive.publish(file, out -> out.write(json));
         listener.reportPublished(file);
     }
@@ -81,7 +84,10 @@ public final class Main {
                     || Files.exists(libraries) && !Files.isDirectory(libraries)))
                 throw new IOException("外置动态库需要独立的目录 " + libraries);
         }
-        Archive archive = Archive.read(input);
+        InspectionProgress progress = build ? InspectionProgress.NONE : listener::progress;
+        progress.update("打开 JAR", 0, 0);
+        if (!Files.isRegularFile(input)) throw new IOException("找不到输入 JAR · " + input);
+        Archive archive = Archive.read(input, !build, progress);
         Map<String,byte[]> entries = archive.entries;
         if (build) Archive.checkWritable(entries);
         JarLayout jar = JarLayout.detect(entries);
@@ -98,7 +104,7 @@ public final class Main {
         LaunchEntry launch = standalone ? null : LaunchEntry.inspect(entries, opt.get("main-class", null));
         if (launch != null) include = launch.include(include);
         Map<String,Integer> transforms = "full".equals(mode)
-                ? Pipeline.apply(entries, include, exclude, requestedTransforms) : Collections.emptyMap();
+                ? Pipeline.apply(entries, include, exclude, requestedTransforms, progress) : Collections.emptyMap();
         if (!transforms.isEmpty()) log.accept("扩展混淆命中 " + transforms);
         if (standalone) {
             archive.writeJar(output);
@@ -114,7 +120,7 @@ public final class Main {
         if (mode.equals("full")) pre = PreObfuscator.apply(entries, include, exclude, layout,
                 opt.get("flow-profile", "strong"), opt.get("string-cipher", rejectJavaBridges ? "off" : "mixed"),
                 (owner, method) -> launch != null && launch.required && launch.matches(owner, method.name, method.desc),
-                BytecodePass.parse(opt.get("bytecode-profile", "strong")));
+                BytecodePass.parse(opt.get("bytecode-profile", "strong")), progress);
         else if (!mode.equals("off")) throw new IllegalArgumentException("--pre-obfuscation 使用 full 或 off");
         pre.transforms = transforms;
         log.accept(summary("应用预混淆", pre));
@@ -124,10 +130,10 @@ public final class Main {
         try {
             result = Frontend.transform(entries, include, exclude, opt.strict,
                     layout.bootstrapOwner(), layout.bootstrapMethod(), rejectJavaBridges,
-                    layout.literalOwner(), layout.literalBootstrap());
+                    layout.literalOwner(), layout.literalBootstrap(), progress);
         } catch (Frontend.StrictFailure failure) {
             listener.inspected(0, 0, failure.skips.size());
-            byte[] json = Report.render("strict-rejected", Collections.<Program>emptyList(), failure.skips,
+            byte[] json = Report.render("strict-rejected", Collections.<Program>emptyList(), failure.skips, failure.jvmOnly,
                     Collections.<Integer>emptySet(), Collections.<Frontend.Initializer>emptyList(), pre,
                     0, 0, "", 0, 0, launch);
             publishReport(report, json, listener);
@@ -141,7 +147,7 @@ public final class Main {
                 launch.verify(result.programs);
                 if (build && !emit) launch.apply(entries);
             } catch (IOException error) {
-                byte[] json = Report.render("entry-rejected", result.programs, result.skips,
+                byte[] json = Report.render("entry-rejected", result.programs, result.skips, result.jvmOnly,
                         Collections.<Integer>emptySet(), result.initializers, pre, 0, 0, "",
                         result.compactedPools, result.preservedPools, launch);
                 publishReport(report, json, listener);
@@ -150,11 +156,13 @@ public final class Main {
         }
         log.accept("可转换 " + (result.programs.size() - result.initializers.size()) + " 个普通方法，抽取 "
                 + result.initializers.size() + " 个初始化器代码段，跳过 " + result.skips.size() + " 项。");
+        if (!result.jvmOnly.isEmpty())
+            log.accept("JVM 保留 " + result.jvmOnly.size() + " 个只调用 this() 或 super() 的构造器，详见报告 jvmOnly。");
         int javaBridges = result.programs.stream().mapToInt(Program::javaBridges).sum();
         log.accept("选中方法需要 " + javaBridges + " 个 JVM 链接桥，已重建 "
                 + result.compactedPools + " 个 class 的常量池。");
         if (!build || result.programs.isEmpty()) {
-            byte[] json = Report.render("inspected", result.programs, result.skips, Collections.<Integer>emptySet(),
+            byte[] json = Report.render("inspected", result.programs, result.skips, result.jvmOnly, Collections.<Integer>emptySet(),
                     result.initializers, pre, 0, 0, "", result.compactedPools, result.preservedPools, launch);
             publishReport(report, json, listener);
             log.accept("报告 " + report);
@@ -257,7 +265,7 @@ public final class Main {
             log.accept("运行时完整性 " + integrity);
             log.accept("已注入并处理 " + layout.runtimeClassCount() + " 个 Loader 和 JNI 桥接类。");
         }
-        byte[] json = Report.render(emit ? "rust-source" : "built", result.programs, result.skips, direct,
+        byte[] json = Report.render(emit ? "rust-source" : "built", result.programs, result.skips, result.jvmOnly, direct,
                 result.initializers, pre, groups.size(), emit ? 0 : layout.runtimeClassCount(), backend,
                 result.compactedPools, result.preservedPools, launch, externalFiles.keySet().stream()
                         .map(path -> output.getParent().relativize(path).toString().replace(File.separatorChar, '/'))

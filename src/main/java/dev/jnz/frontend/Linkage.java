@@ -162,6 +162,10 @@ public final class Linkage {
         }
         if (method.getOpcode() == INVOKEVIRTUAL && method.owner.equals("java/lang/reflect/Method")
                 && method.name.equals("invoke")) return true;
+        if (method.getOpcode() == INVOKEVIRTUAL && method.owner.equals("java/lang/ClassLoader")) {
+            return method.name.equals("getResource") || method.name.equals("getResources")
+                    || method.name.equals("getResourceAsStream");
+        }
         if (method.getOpcode() != INVOKEVIRTUAL || !method.owner.equals("java/lang/Class")) return false;
         switch (method.name) {
             case "getMethod": case "getDeclaredMethod": case "getConstructor": case "getDeclaredConstructor":

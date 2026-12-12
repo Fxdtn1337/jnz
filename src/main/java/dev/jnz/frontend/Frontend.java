@@ -1,6 +1,7 @@
 package dev.jnz.frontend;
 
 import dev.jnz.JarLayout;
+import dev.jnz.InspectionProgress;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.security.SecureRandom;
@@ -19,6 +20,7 @@ public final class Frontend implements Opcodes {
     public static final class Result {
         public final List<Program> programs = new ArrayList<>();
         public final List<String[]> skips = new ArrayList<>();
+        public final List<String[]> jvmOnly = new ArrayList<>();
         public final List<Initializer> initializers = new ArrayList<>();
         public int compactedPools, preservedPools;
         private final Set<Integer> bindings = new HashSet<>();
@@ -50,10 +52,12 @@ public final class Frontend implements Opcodes {
 
     public static final class StrictFailure extends IOException {
         public final List<String[]> skips;
-        StrictFailure(List<String[]> skips) {
-            super("Strict selection has " + skips.size() + " unconverted entries: "
-                    + Arrays.toString(skips.get(0)));
-            this.skips = Collections.unmodifiableList(new ArrayList<>(skips));
+        public final List<String[]> jvmOnly;
+        StrictFailure(Result result) {
+            super("Strict selection has " + result.skips.size() + " unconverted entries: "
+                    + Arrays.toString(result.skips.get(0)));
+            this.skips = Collections.unmodifiableList(new ArrayList<>(result.skips));
+            this.jvmOnly = Collections.unmodifiableList(new ArrayList<>(result.jvmOnly));
         }
     }
 
@@ -76,12 +80,22 @@ public final class Frontend implements Opcodes {
     public static Result transform(Map<String, byte[]> entries, String includes, String excludes,
                                    boolean strict, String bootstrapOwner, String bootstrapMethod,
                                    boolean rejectJavaBridges, String literalOwner, String literalBootstrap) throws IOException {
+        return transform(entries, includes, excludes, strict, bootstrapOwner, bootstrapMethod, rejectJavaBridges,
+                literalOwner, literalBootstrap, InspectionProgress.NONE);
+    }
+
+    public static Result transform(Map<String, byte[]> entries, String includes, String excludes,
+                                   boolean strict, String bootstrapOwner, String bootstrapMethod,
+                                   boolean rejectJavaBridges, String literalOwner, String literalBootstrap,
+                                   InspectionProgress progress) throws IOException {
         Result result = new Result();
         MethodSelector selector = new MethodSelector(includes, excludes);
         Map<String, byte[]> changes = new HashMap<>();
         JarLayout jar = JarLayout.detect(entries);
         boolean multiRelease = jar == JarLayout.PLAIN && isMultiRelease(entries);
+        int position = 0;
         for (String entry : new TreeSet<>(entries.keySet())) {
+            progress.update("检查方法", position++, entries.size());
             if (!jar.applicationClass(entry)) continue;
             byte[] bytes = entries.get(entry);
             if (bytes.length < 8 || bytes[0] != (byte) 0xca || bytes[1] != (byte) 0xfe
@@ -101,7 +115,7 @@ public final class Frontend implements Opcodes {
                         + ex.getClass().getSimpleName() + ": " + ex.getMessage()});
             }
         }
-        if ((strict || rejectJavaBridges) && !result.skips.isEmpty()) throw new StrictFailure(result.skips);
+        if ((strict || rejectJavaBridges) && !result.skips.isEmpty()) throw new StrictFailure(result);
         entries.putAll(changes);
         return result;
     }
@@ -174,11 +188,10 @@ public final class Frontend implements Opcodes {
         ClassReader reader = new ClassReader(bytes);
         ClassNode owner = new ClassNode(ASM9);
         reader.accept(owner, 0);
-        if (major < V1_5) {
+        if (major < (V1_1 & 0xffff)) {
             for (MethodNode method : owner.methods) {
                 if (!selector.accepts(owner, method)) continue;
-                result.skips.add(new String[] {entry, "", "", "class version below 49: " + major + "." + minor
-                        + " (legacy class preserved)"});
+                result.skips.add(new String[] {entry, "", "", "unsupported class version " + major + "." + minor});
                 break;
             }
             return;
@@ -211,6 +224,11 @@ public final class Frontend implements Opcodes {
         for (MethodNode method : owner.methods) {
             if (!selector.accepts(owner, method)) continue;
             String reason = classReason != null ? classReason : ineligible(owner, method);
+            if (reason == null && InitializerTail.onlyDelegates(owner, method)) {
+                result.jvmOnly.add(new String[] {versioned ? entry : owner.name, method.name, method.desc,
+                        "constructor only invokes this() or super() and returns"});
+                continue;
+            }
             if (reason == null && isInterface && method == initializer)
                 reason = "interface initialization remains on the JVM";
             if (reason == null) {
@@ -337,6 +355,14 @@ public final class Frontend implements Opcodes {
         ClassWriter writer = compact ? new ClassWriter(0) : new ClassWriter(reader, 0);
         reader.accept(new ClassVisitor(ASM9, writer) {
             int methodIndex;
+            @Override public void visit(int version, int access, String name, String signature,
+                                        String superName, String[] interfaces) {
+                // The injected binding uses ldc of a class literal, legal from classfile 49 onward.
+                // Version 49 still supports the legacy verifier for methods without stack maps.
+                int outputVersion = (version & 0xffff) < V1_5 ? V1_5 : version;
+                super.visit(outputVersion, access, name, signature, superName, interfaces);
+            }
+
             @Override
             public MethodVisitor visitMethod(int access, String name, String descriptor, String signature,
                                              String[] exceptions) {

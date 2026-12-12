@@ -17,17 +17,17 @@ final class Report {
                 .collect(java.util.stream.Collectors.joining(", ", "{", "}"));
     }
     static byte[] render(String status, List<Program> programs, List<String[]> skips) {
-        return render(status, programs, skips, Collections.<Integer>emptySet(), Collections.<Frontend.Initializer>emptyList(),
+        return render(status, programs, skips, Collections.<String[]>emptyList(), Collections.<Integer>emptySet(), Collections.<Frontend.Initializer>emptyList(),
                 new PreObfuscator.Stats(), 0, 0, "", 0, 0, null);
     }
-    static byte[] render(String status, List<Program> programs, List<String[]> skips, Set<Integer> direct,
+    static byte[] render(String status, List<Program> programs, List<String[]> skips, List<String[]> jvmOnly, Set<Integer> direct,
                          List<Frontend.Initializer> initializers, PreObfuscator.Stats pre, int bridges,
                          int loaderClasses, String nativeBackend, int compactedPools, int preservedPools, LaunchEntry launch) {
-        return render(status, programs, skips, direct, initializers, pre, bridges, loaderClasses, nativeBackend,
+        return render(status, programs, skips, jvmOnly, direct, initializers, pre, bridges, loaderClasses, nativeBackend,
                 compactedPools, preservedPools, launch, Collections.emptyList(), Collections.emptySet(), "module", new ProtectionStats());
     }
 
-    static byte[] render(String status, List<Program> programs, List<String[]> skips, Set<Integer> direct,
+    static byte[] render(String status, List<Program> programs, List<String[]> skips, List<String[]> jvmOnly, Set<Integer> direct,
                          List<Frontend.Initializer> initializers, PreObfuscator.Stats pre, int bridges,
                          int loaderClasses, String nativeBackend, int compactedPools, int preservedPools, LaunchEntry launch,
                          List<String> externalFiles, Set<String> storedLibraries, String integrity, ProtectionStats loader) {
@@ -83,14 +83,19 @@ final class Report {
                 .append(",\"retainedInstructions\":").append(item.retainedInstructions)
                 .append(",\"loweredInstructions\":").append(item.loweredInstructions).append('}');
         }
-        json.append("\n  ],\n  \"skips\": [");
-        for (int i=0; i<skips.size(); i++) {
-            String[] s = skips.get(i);
+        appendDiagnostics(json, "jvmOnly", jvmOnly);
+        appendDiagnostics(json, "skips", skips);
+        return json.append("\n  ]\n}\n").toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void appendDiagnostics(StringBuilder json, String key, List<String[]> records) {
+        json.append("\n  ],\n  ").append(quote(key)).append(": [");
+        for (int i=0; i<records.size(); i++) {
+            String[] s = records.get(i);
             if (i > 0) json.append(',');
             json.append("\n    {\"class\":").append(quote(s[0])).append(",\"method\":").append(quote(s[1]))
                 .append(",\"descriptor\":").append(quote(s[2])).append(",\"reason\":").append(quote(s[3])).append('}');
         }
-        return json.append("\n  ]\n}\n").toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static String protection(ProtectionStats stats) {

@@ -11,21 +11,29 @@ final class Archive {
     private final Map<String, String> comments = new HashMap<>();
     private Archive() {}
 
-    static Archive read(Path path) throws IOException {
+    static Archive read(Path path, boolean inspectOnly, InspectionProgress progress) throws IOException {
         Archive archive = new Archive();
+        byte[] buffer = new byte[16384];
+        byte[] empty = new byte[0];
         try (ZipFile zip = new ZipFile(path.toFile())) {
             Enumeration<? extends ZipEntry> all = zip.entries();
             while (all.hasMoreElements()) {
+                progress.update("读取 JAR", archive.entries.size(), zip.size());
                 ZipEntry entry = all.nextElement();
+                String name = entry.getName();
+                if (archive.entries.containsKey(name)) throw new IOException("输入包含重复条目 " + name);
+                // The inspection pipeline needs resource names for collision checks, but never their bytes.
+                if (inspectOnly && !name.endsWith(".class") && !"META-INF/MANIFEST.MF".equalsIgnoreCase(name)) {
+                    archive.entries.put(name, empty);
+                    continue;
+                }
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 try (InputStream in = zip.getInputStream(entry)) {
-                    byte[] buffer = new byte[16384];
                     int n;
                     while ((n = in.read(buffer)) != -1) bytes.write(buffer, 0, n);
                 }
-                if (entry.getComment() != null) archive.comments.put(entry.getName(), entry.getComment());
-                if (archive.entries.put(entry.getName(), bytes.toByteArray()) != null)
-                    throw new IOException("输入包含重复条目 " + entry.getName());
+                if (!inspectOnly && entry.getComment() != null) archive.comments.put(name, entry.getComment());
+                archive.entries.put(name, bytes.toByteArray());
             }
         }
         return archive;

@@ -6,6 +6,7 @@ import java.util.*;
 import static org.objectweb.asm.Opcodes.*;
 
 import dev.jnz.JarLayout;
+import dev.jnz.InspectionProgress;
 import dev.jnz.frontend.ConstantPoolSafety;
 import dev.jnz.frontend.MethodSelector;
 import org.objectweb.asm.tree.analysis.Analyzer;
@@ -18,13 +19,20 @@ public final class Pipeline {
 
     public static Map<String,Integer> apply(Map<String,byte[]> entries, String include, String exclude,
                                              Set<Transform> passes) throws IOException {
+        return apply(entries, include, exclude, passes, InspectionProgress.NONE);
+    }
+
+    public static Map<String,Integer> apply(Map<String,byte[]> entries, String include, String exclude,
+                                            Set<Transform> passes, InspectionProgress progress) throws IOException {
         Map<String,Integer> counts = new LinkedHashMap<>();
         if (passes.isEmpty()) return counts;
         for (Transform pass : passes) counts.put(pass.name(), 0);
         MethodSelector selector = new MethodSelector(include, exclude);
         String root = JarLayout.detect(entries).classRoot;
         Map<String,byte[]> updates = new LinkedHashMap<>();
+        int position = 0;
         for (Map.Entry<String,byte[]> entry : entries.entrySet()) {
+            progress.update("处理扩展选项", position++, entries.size());
             String path = entry.getKey();
             if (!path.startsWith(root) || !path.endsWith(".class") || path.startsWith(root + "META-INF/")
                     || path.equals(root + "module-info.class")) continue;
@@ -56,7 +64,9 @@ public final class Pipeline {
                 throw new IOException(node.name + " / " + current + " 失败 " + e, e);
             }
         }
+        position = 0;
         for (Map.Entry<String,byte[]> entry : updates.entrySet()) {
+            progress.update("验证字节码", position++, updates.size());
             if (!entry.getKey().endsWith(".class")) continue;
             ClassNode node = new ClassNode();
             new ClassReader(entry.getValue()).accept(node, ClassReader.EXPAND_FRAMES);

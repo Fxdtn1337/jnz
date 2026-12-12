@@ -418,15 +418,14 @@ final class WorkbenchForm extends JPanel implements Scrollable {
 
     private void loadConfig(Path file) {
         try {
-            applyConfig(file.toAbsolutePath().normalize());
+            applyConfig(file.toAbsolutePath().normalize(), BuildConfig.read(file));
             notification.accept("已载入 " + file.getFileName());
         } catch (IOException | RuntimeException error) {
             notification.accept("配置读取失败 · " + error.getMessage());
         }
     }
 
-    private void applyConfig(Path file) throws IOException {
-        Map<String, String> values = BuildConfig.read(file);
+    void applyConfig(Path file, Map<String, String> values) {
         targets.select(values.getOrDefault("targets", "host"));
         loadedConfig = file;
         config.setText(file.toString());
@@ -522,19 +521,21 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         return source.resolveSibling(name + "-native.jar");
     }
 
+    Path pendingConfig() {
+        String path = config.getText().trim();
+        if (path.isEmpty()) return null;
+        Path file = Paths.get(path).toAbsolutePath().normalize();
+        return file.equals(loadedConfig) ? null : file;
+    }
+
     Job prepare(boolean build) throws IOException {
         if (config.getText().trim().isEmpty()) {
             loadedConfig = null;
             loadedValues = Collections.emptyMap();
-        } else {
-            Path file = Paths.get(config.getText().trim()).toAbsolutePath().normalize();
-            if (!file.equals(loadedConfig)) applyConfig(file);
         }
         String source = value("input");
         if (source.isEmpty()) throw new IOException("请选择输入 JAR");
         if (build && targets.value().isEmpty()) throw new IOException("请在编译环境中至少选择一个目标平台");
-        Path input = Paths.get(source).toAbsolutePath().normalize();
-        if (!Files.isRegularFile(input)) throw new IOException("找不到输入 JAR · " + input);
         if (build && value("output").isEmpty()) fields.get("output").setText(defaultOutput().toString());
         Path output = build ? Paths.get(value("output")).toAbsolutePath().normalize() : null;
         Map<String, String> values = options();

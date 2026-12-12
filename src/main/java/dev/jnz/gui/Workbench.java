@@ -1,5 +1,6 @@
 package dev.jnz.gui;
 
+import dev.jnz.BuildConfig;
 import dev.jnz.CliInfo;
 import dev.jnz.Main;
 import java.awt.BorderLayout;
@@ -28,7 +29,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import javax.imageio.ImageIO;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -47,6 +51,7 @@ import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.WindowConstants;
 import javax.swing.border.EmptyBorder;
@@ -84,6 +89,7 @@ public final class Workbench {
     private final WorkbenchForm form = new WorkbenchForm(frame, this::notice);
     private final BufferedImage brandMark = loadBrand();
     private boolean busy;
+    private JobWorker inspection;
     private Path lastReport;
     private Path lastOutput;
 
@@ -316,7 +322,10 @@ public final class Workbench {
         report.setVisible(false);
         output.addActionListener(event -> openPath(lastOutput == null ? null : lastOutput.getParent()));
         report.addActionListener(event -> openPath(lastReport));
-        inspect.addActionListener(event -> run(false));
+        inspect.addActionListener(event -> {
+            if (inspection == null) run(false);
+            else inspection.requestStop();
+        });
         build.addActionListener(event -> run(true));
         actions.add(output);
         actions.add(report);
@@ -344,75 +353,157 @@ public final class Workbench {
         skipCount.setText("—");
         skipCount.setForeground(INK);
         log.setText("");
+        Path pending;
         WorkbenchForm.Job job;
         try {
-            job = form.prepare(compile);
+            pending = form.pendingConfig();
+            job = pending == null ? form.prepare(compile) : null;
         } catch (Exception error) {
-            status.setText(compile ? "构建失败" : "检查失败");
-            status.setForeground(ERROR);
-            notice(error.getMessage());
-            append("[错误] " + error.getMessage() + "\n");
+            failed(compile, error);
             return;
         }
         activity.setText("");
         activity.setToolTipText(null);
         status.setForeground(ACCENT);
         status.setText(compile ? "正在构建…" : "正在检查…");
+        JobWorker worker = new JobWorker(compile, pending, job);
+        if (!compile) inspection = worker;
         setBusy(true);
-        new SwingWorker<Void, String>() {
-            private Path publishedReport;
+        if (!compile) worker.timer.start();
+        worker.execute();
+    }
 
-            @Override protected Void doInBackground() throws Exception {
-                Main.execute(job.args, text -> publish(text), new Main.InspectionListener() {
-                    @Override public void reportPublished(Path file) {
-                        publishedReport = file;
-                    }
+    private void failed(boolean compile, Throwable error) {
+        status.setText(compile ? "构建失败" : "检查失败");
+        status.setForeground(ERROR);
+        String message = error.getMessage() == null ? error.toString() : error.getMessage();
+        notice(message);
+        append("[错误] " + message + "\n");
+    }
 
-                    @Override public void inspected(int methods, int parts, int skips) {
-                        SwingUtilities.invokeLater(() -> {
-                            methodCount.setText(Integer.toString(methods));
-                            initCount.setText(Integer.toString(parts));
-                            skipCount.setText(Integer.toString(skips));
-                            skipCount.setForeground(skips == 0 ? OK : new Color(0xb65a15));
-                        });
-                    }
+    private final class JobWorker extends SwingWorker<Void, String> implements Main.InspectionListener {
+        private final boolean compile;
+        private final Path pending;
+        private WorkbenchForm.Job job;
+        private Path publishedReport, publishedOutput;
+        private volatile boolean stopping;
+        private volatile boolean publishing;
+        private volatile String phase = "读取配置";
+        private volatile int position, total;
+        private final long started = System.nanoTime();
+        private final Timer timer = new Timer(150, event -> refresh());
+
+        JobWorker(boolean compile, Path pending, WorkbenchForm.Job job) {
+            this.compile = compile;
+            this.pending = pending;
+            this.job = job;
+        }
+
+        // Keep the worker busy until it has actually stopped and closed its resources.
+        synchronized void requestStop() {
+            if (publishing || isDone()) return;
+            stopping = true;
+            inspect.setEnabled(false);
+            status.setText("正在取消检查…");
+        }
+
+        @Override public void progress(String stage, int index, int size) {
+            if (stopping) throw new CancellationException();
+            phase = stage;
+            total = size;
+            position = index;
+        }
+
+        private void refresh() {
+            if (inspection != this) return;
+            int size = total;
+            int current = Math.min(position, size);
+            progress.setIndeterminate(size == 0);
+            if (size > 0) progress.setValue((int) (100L * current / size));
+            long seconds = (System.nanoTime() - started) / 1_000_000_000L;
+            activity.setText(phase + (size == 0 ? "" : "  " + current + " / " + size) + "  ·  " + seconds + " 秒");
+            if (publishing) inspect.setEnabled(false);
+        }
+
+        @Override public synchronized void beforeReport() {
+            progress("写入报告", 0, 0);
+            publishing = true;
+        }
+
+        @Override public void reportPublished(Path file) {
+            publishedReport = file;
+        }
+
+        @Override public void inspected(int methods, int parts, int skips) {
+            progress("生成报告", 0, 0);
+            SwingUtilities.invokeLater(() -> {
+                if (stopping) return;
+                methodCount.setText(Integer.toString(methods));
+                initCount.setText(Integer.toString(parts));
+                skipCount.setText(Integer.toString(skips));
+                skipCount.setForeground(skips == 0 ? OK : new Color(0xb65a15));
+            });
+        }
+
+        @Override protected Void doInBackground() throws Exception {
+            if (pending != null) {
+                Map<String, String> values = BuildConfig.read(pending);
+                FutureTask<WorkbenchForm.Job> prepare = new FutureTask<>(() -> {
+                    if (stopping) throw new CancellationException();
+                    form.applyConfig(pending, values);
+                    form.setEditing(false);
+                    return form.prepare(compile);
                 });
-                return null;
+                SwingUtilities.invokeLater(prepare);
+                job = prepare.get();
             }
+            progress("读取输入", 0, 0);
+            Main.execute(job.args, text -> publish(text), this);
+            if (compile && Files.isRegularFile(job.output)) publishedOutput = job.output;
+            return null;
+        }
 
-            @Override protected void process(List<String> lines) {
-                // A burst of compiler output should not grow the EDT document unbounded.
-                int from = lines.size(), chars = 0;
-                while (from > 0 && chars < LOG_LIMIT) chars += lines.get(--from).length() + 1;
-                StringBuilder tail = new StringBuilder(Math.min(chars, LOG_LIMIT));
-                for (int i = from; i < lines.size(); i++) {
-                    String text = lines.get(i);
-                    tail.append(text, Math.max(0, text.length() - LOG_LIMIT), text.length()).append('\n');
-                }
-                append(tail.toString());
+        @Override protected void process(List<String> lines) {
+            int from = lines.size(), chars = 0;
+            while (from > 0 && chars < LOG_LIMIT) chars += lines.get(--from).length() + 1;
+            StringBuilder tail = new StringBuilder(Math.min(chars, LOG_LIMIT));
+            for (int i = from; i < lines.size(); i++) {
+                String text = lines.get(i);
+                tail.append(text, Math.max(0, text.length() - LOG_LIMIT), text.length()).append('\n');
             }
+            append(tail.toString());
+        }
 
-            @Override protected void done() {
-                try {
-                    get();
-                    status.setText(compile ? "构建完成" : "检查完成");
-                    status.setForeground(OK);
-                    if (compile) lastOutput = Files.isRegularFile(job.output) ? job.output : null;
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                    status.setText("任务已中断");
-                    status.setForeground(ERROR);
-                } catch (ExecutionException error) {
-                    status.setText(compile ? "构建失败" : "检查失败");
-                    status.setForeground(ERROR);
-                    Throwable cause = error.getCause();
-                    append("[错误] " + (cause.getMessage() == null ? cause : cause.getMessage()) + "\n");
-                } finally {
-                    lastReport = publishedReport;
-                    setBusy(false);
+        @Override protected void done() {
+            timer.stop();
+            inspection = null;
+            activity.setText("");
+            try {
+                get();
+                status.setText(compile ? "构建完成" : "检查完成");
+                status.setForeground(OK);
+                lastOutput = publishedOutput;
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                status.setText("任务已中断");
+                status.setForeground(ERROR);
+            } catch (ExecutionException error) {
+                Throwable cause = error.getCause();
+                if (cause instanceof ExecutionException) cause = cause.getCause();
+                if (cause instanceof CancellationException || stopping) {
+                    status.setText("检查已取消");
+                    status.setForeground(MUTED);
+                    methodCount.setText("—");
+                    initCount.setText("—");
+                    skipCount.setText("—");
+                } else {
+                    failed(compile, cause);
                 }
+            } finally {
+                lastReport = publishedReport;
+                setBusy(false);
             }
-        }.execute();
+        }
     }
 
     private void setBusy(boolean active) {
@@ -421,7 +512,8 @@ public final class Workbench {
         progress.setIndeterminate(active);
         form.setEditing(!active);
         build.setEnabled(!active);
-        inspect.setEnabled(!active);
+        inspect.setText(inspection == null ? "检查方法" : "取消检查");
+        inspect.setEnabled(!active || inspection != null);
         output.setVisible(!active && lastOutput != null);
         report.setVisible(!active && lastReport != null);
     }
