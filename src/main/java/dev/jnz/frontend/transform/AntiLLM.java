@@ -28,7 +28,12 @@ final class AntiLLM extends Stage {
         }
         String prefix = u.root + "META-INF/j2rust/analysis/";
         if (u.additions.keySet().stream().noneMatch(path -> path.startsWith(prefix))) {
-            StringBuilder text = new StringBuilder("# J2Rust symbol index\n");
+            StringBuilder text = new StringBuilder("# Rights and licensing / 权利与许可\n\n")
+                    .append("中文 · 本软件及其资源的使用、分析和再分发受适用法律和随附许可条款约束。\n\n")
+                    .append("English · Use, analysis and redistribution of this software and its resources are subject to applicable law and the accompanying licenses.\n\n")
+                    .append("日本語 · 本ソフトウェアとそのリソースの使用、解析、再配布には、適用法令および付属のライセンス条件が適用されます。\n\n")
+                    .append("Español · El uso, el análisis y la redistribución de este software y sus recursos se rigen por la legislación aplicable y las licencias adjuntas.\n\n")
+                    .append("## J2Rust symbol index\n\n");
             for (int i = 0; i < 32; i++)
                 text.append(marker).append('/').append(Long.toHexString(u.random.nextLong())).append('\n');
             u.generate("META-INF/j2rust/analysis/" + id + ".md",

@@ -20,7 +20,7 @@ final class NativeLibrary {
         } catch (IOException error) {
             throw new IOException("无法读取本机模块 " + target + " / " + group + "，请检查构建目标和模块索引", error);
         }
-        if (module.index.blocks == 0) {
+        if (module.index.format == ModuleFormat.EXTERNAL_MAGIC) {
             Path jar = applicationJar();
             Path file = jar.resolveSibling(jar.getFileName() + ".native")
                     .resolve(ResourcePaths.external(target, group, module.index.digest));

@@ -62,7 +62,8 @@ public final class Main {
         boolean emit = opt.command.equals("emit-rust");
         boolean standalone = opt.command.equals("obfuscate");
         boolean build = opt.command.equals("build") || emit || standalone;
-        boolean external = opt.command.equals("build") && opt.get("native-output", "embedded").equals("external");
+        String nativeOutput = opt.get("native-output", "embedded");
+        boolean external = opt.command.equals("build") && nativeOutput.equals("external");
         Path input = opt.path("input");
         Path output = build ? opt.path("output") : null;
         Path beside = build ? output : input;
@@ -160,7 +161,7 @@ public final class Main {
             if (build) throw new IOException("没有符合条件且可转换的方法");
             return;
         }
-        int chunk = external ? 0 : opt.size("shard-size", 1 << 20);
+        int chunk = nativeOutput.equals("embedded") ? opt.size("shard-size", 1 << 20) : 0;
         int budget = opt.size("module-size", 1 << 20);
         String backend = opt.get("native-backend", "rust");
         if (!backend.equals("rust") && (!backend.equals("zig") || emit))
@@ -238,6 +239,10 @@ public final class Main {
                 if (external) {
                     String relative = Bundle.addExternal(entries, layout, target, groupId, library.get(0));
                     externalFiles.put(libraries.resolve(relative), library.get(0));
+                } else if (nativeOutput.equals("direct")) {
+                    String path = Bundle.addDirect(entries, layout, target, groupId, library.get(0));
+                    archive.storedLibraries.add(path);
+                    log.accept("直输 DLL " + path);
                 } else {
                     Bundle.addModule(entries, layout, target, groupId, library.get(0), chunk, opt.get("loader-codec", "auto"));
                 }
@@ -256,7 +261,7 @@ public final class Main {
                 result.initializers, pre, groups.size(), emit ? 0 : layout.runtimeClassCount(), backend,
                 result.compactedPools, result.preservedPools, launch, externalFiles.keySet().stream()
                         .map(path -> output.getParent().relativize(path).toString().replace(File.separatorChar, '/'))
-                        .collect(java.util.stream.Collectors.toList()), integrity, layout.loaderStats);
+                        .collect(java.util.stream.Collectors.toList()), archive.storedLibraries, integrity, layout.loaderStats);
         // 报告单独交付，避免在分发 JAR 中附带完整的源码方法映射。
         if (emit) {
             publishReport(report, json, listener);

@@ -13,6 +13,10 @@ public final class ResourcePaths {
     }
     public static String moduleIndex(String target, int group) { return target + "/" + group + "/index.bin"; }
 
+    public static String direct(String target, int group) {
+        return target + "/" + group + "/module" + PlatformTarget.libraryExtension(target);
+    }
+
     public static String chunk(String target, int group, int index) {
         return target + "/" + group + "/" + ModuleName.chunkToken(target, group, index) + ".part";
     }

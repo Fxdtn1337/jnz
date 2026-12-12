@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.2.0
+
+- 新增 `native-output=direct`。每个 JNI 模块的完整动态库以 ZIP STORED 方式写入 JAR，报告中的 `directLibraries` 列出文件路径。桌面工作台、命令行和离线核验均支持该格式。
+- 生成的 Markdown 索引增加中文、英文、日文和西班牙文权利与许可说明。选择 `integrity=jar` 后，首次 JNI 绑定时会检查包括该文档在内的 JAR 条目。
+
 ## 2.1.0
 
 - 支持 Spring Boot 可执行 JAR。按 `Start-Class` 识别应用入口，保留根目录启动器、嵌套依赖及解包标记。

@@ -12,6 +12,7 @@ J2Rust 把 JAR 里的 Java 方法编译成 Rust 和 JNI 动态库。构建完成
 
 | 版本 | 说明 |
 | --- | --- |
+| `2.2.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.2.0)。新增「直输 DLL」，可在一个 JAR 中交付完整动态库。 |
 | `2.1.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.1.0)。支持 Spring Boot 可执行 JAR、外置动态库和交付核验，新增独立字节码混淆命令并更新桌面工作台。 |
 | `2.0.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.0.0)。普通方法调用、字段访问和类型操作通过共享运行时解析，减少转换后业务类中的 JVM 链接桥。 |
 | `1.0.1` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v1.0.1)。新增主入口检查、指定和强制转换。 |
@@ -74,9 +75,20 @@ python scripts/verify_spring_boot.py
 python scripts/verify_spring_boot.py --boot3 --java "$env:JAVA_HOME\bin\java.exe"
 ```
 
-## 单独输出动态库
+## 直输 DLL 到 JAR
 
-在桌面工作台的「项目文件」页拖入 JAR，将「交付格式」设为「JAR + 独立动态库」，点击「开始构建」。命令行可用同一设置。
+在「项目文件 → 交付格式」选择「直输 DLL」，或设置 `native-output=direct`。只需分发一个 JAR。每个目标平台的每个 JNI 模块都有一个完整的 `module.dll`、`module.so` 或 `module.dylib` 条目，路径见构建报告的 `directLibraries`。
+
+```powershell
+java -jar out\j2rust.jar build --input demo\SnakeGame.jar --output out\SnakeGame-direct.jar --native-output direct --main-class auto
+jar tf out\SnakeGame-direct.jar | Select-String 'module\.(dll|so|dylib)$'
+```
+
+直输模式按 ZIP 的 `STORED` 方式写入编译器生成的完整文件，跳过分片、帧编码、压缩和额外加密。分片大小和分片编码选项会停用。运行时把选中的库复制到系统临时目录，校验长度与 SHA-256 后调用 `System.load`。如需校验 JAR 中的 Markdown 和其他资源，选择「转换规则 → 运行时完整性 → 原生模块和 JAR 条目」，或添加 `--integrity jar`。
+
+## 外置动态库
+
+在桌面工作台的「项目文件」页拖入 JAR，将「交付格式」设为「外置库 · JAR + 动态库目录」，点击「开始构建」。命令行可用同一设置。
 
 ```powershell
 java -jar out\j2rust.jar build --input demo\SnakeGame.jar --output out\SnakeGame-native.jar --native-output external --main-class auto
@@ -151,7 +163,7 @@ java -jar out\j2rust.jar emit-rust --help
 | `--include` / `--exclude` | 用逗号分隔类名、`类#方法`、`类#方法(参数)返回值`或 `@包名/注解名`。支持 `*`、`?`。 |
 | `--strict` / `--no-strict` | 设置遇到已选但无法转换的方法时是否中止。普通模式继续构建并在报告中给出原因。 |
 | `--native-backend rust\|zig` | 默认 Rust，Zig 兼容后端可显式选择。Rust 的 JNI 辅助静态库也由 Zig 编译。 |
-| `--native-output embedded\|external` | 默认 `embedded` 将模块打包到 JAR。选择 `external` 时分别交付 JAR 和平台动态库。 |
+| `--native-output embedded\|direct\|external` | 默认 `embedded` 使用内置分片。选择 `direct` 在 JAR 内原样存放完整库，`external` 则使用外置目录。 |
 | `--vm-coverage direct\|full\|partial` | `build` 默认使用双层 Rust VM，`emit-rust` 默认生成可读直编函数。带异常表的方法由 VM 执行。 |
 | `--java-bridges allow\|reject` | `reject` 会在选中方法需要 JVM 链接桩或无法转换时中止。该模式默认关闭字符串预处理，可以显式选择 `--string-cipher mixed`。 |
 | `--main-class auto\|CLASS` | `auto` 按清单找到并要求转换应用入口。完整类名可指定入口，并在构建时写入清单。 |
@@ -223,7 +235,7 @@ java -jar out\j2rust.jar build --input demo\SnakeGame.jar --output out\SnakeGame
 | `NumberBasicEncrypt` | 对整数及浮点原始位模式进行随机异或和字节序变换 | 常量数 |
 | `StringArrayedEncrypt` | 按类去重并分片编码 UTF-16 字符串，初始化数组，按下标读取并保留 intern 语义。支持常量参数全为字符串的 javac 拼接模板 | 替换的字面量位置数 |
 | `RuntimeMaterial` | 在类初始化及构造器正常返回时更新两个状态分量，采样 JVM 调试参数并记录在私有字段中，业务返回值保持不变 | 初始化与构造器插入点数 |
-| `AntiLLM` | 生成中性符号索引、不可见注解、调试标记和载体类，保留已有 SourceDebugExtension。未复用上游面向模型的提示词 | 标记的类和成员数 |
+| `AntiLLM` | 生成含中、英、日、西四种语言权利说明的 Markdown 索引、不可见注解、调试标记和载体类，保留已有 SourceDebugExtension。 | 标记的类和成员数 |
 
 `inspect`、`build`、`emit-rust` 在原预混淆前运行选中的扩展，`--pre-obfuscation off` 会一并关闭扩展。独立命令 `obfuscate` 只执行指定扩展，必须提供非空选择。两种路径均使用 `--include` 和 `--exclude`，报告的 `transforms` 对象按处理器记录命中数。0 表示当前样本没有匹配点。建议先用小范围选择检查输出体积，再组合原有的强混淆。
 

@@ -74,7 +74,7 @@ final class WorkbenchForm extends JPanel implements Scrollable {
     private final JComboBox<Choice> loader = choices("loader-codec", "资源分片编码", "auto",
             "自动", "raw", "原样", "deflate", "DEFLATE");
     private final JComboBox<Choice> packaging = choices("native-output", "交付格式", "embedded",
-            "单个 JAR · 内置动态库", "external", "JAR + 独立动态库 · DLL / SO / dylib");
+            "单个 JAR · 内置分片", "direct", "直输 DLL", "external", "外置库 · JAR + 动态库目录");
     private final JComboBox<Choice> integrity = choices("integrity", "运行时完整性", "module",
             "原生模块（默认）", "jar", "原生模块和 JAR 条目");
     private final JComboBox<Choice> backend = choices("native-backend", "编译后端", "rust",

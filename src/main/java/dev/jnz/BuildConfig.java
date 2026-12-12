@@ -91,7 +91,7 @@ public final class BuildConfig {
         switch (name) {
             case "transforms": dev.jnz.frontend.transform.Transform.parse(value); break;
             case "native-backend": requireChoice(name, value, "rust", "zig"); break;
-            case "native-output": requireChoice(name, value, "embedded", "external"); break;
+            case "native-output": requireChoice(name, value, "embedded", "direct", "external"); break;
             case "integrity": requireChoice(name, value, "module", "jar"); break;
             case "vm-coverage": requireChoice(name, value, "direct", "full", "partial"); break;
             case "pre-obfuscation": requireChoice(name, value, "full", "off"); break;

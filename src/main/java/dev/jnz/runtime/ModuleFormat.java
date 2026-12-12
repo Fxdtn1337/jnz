@@ -4,6 +4,7 @@ package dev.jnz.runtime;
 public final class ModuleFormat {
     public static final int INDEX_MAGIC = 0x4a4e5a32; // JNZ2
     public static final int EXTERNAL_MAGIC = 0x4a4e4531; // JNE1
+    public static final int DIRECT_MAGIC = 0x4a4e4431; // JND1
     public static final int FRAME_MAGIC = 0x4a4e4631; // JNF1
     public static final int RAW = 0;
     public static final int DEFLATE = 1;

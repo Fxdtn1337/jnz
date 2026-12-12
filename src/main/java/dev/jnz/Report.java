@@ -24,13 +24,15 @@ final class Report {
                          List<Frontend.Initializer> initializers, PreObfuscator.Stats pre, int bridges,
                          int loaderClasses, String nativeBackend, int compactedPools, int preservedPools, LaunchEntry launch) {
         return render(status, programs, skips, direct, initializers, pre, bridges, loaderClasses, nativeBackend,
-                compactedPools, preservedPools, launch, Collections.emptyList(), "module", new ProtectionStats());
+                compactedPools, preservedPools, launch, Collections.emptyList(), Collections.emptySet(), "module", new ProtectionStats());
     }
 
     static byte[] render(String status, List<Program> programs, List<String[]> skips, Set<Integer> direct,
                          List<Frontend.Initializer> initializers, PreObfuscator.Stats pre, int bridges,
                          int loaderClasses, String nativeBackend, int compactedPools, int preservedPools, LaunchEntry launch,
-                         List<String> externalFiles, String integrity, ProtectionStats loader) {
+                         List<String> externalFiles, Set<String> storedLibraries, String integrity, ProtectionStats loader) {
+        String outputMode = storedLibraries.isEmpty() ? "embedded" : "direct";
+        if (!externalFiles.isEmpty()) outputMode = "external";
         StringBuilder json = new StringBuilder("{\n  \"status\": ").append(quote(status))
                 .append(",\n  \"version\": ").append(quote(CliInfo.VERSION))
                 .append(",\n  \"entrypoint\": ").append(entrypoint(launch, programs))
@@ -38,8 +40,10 @@ final class Report {
                 .append(",\n  \"loaderClasses\": ").append(loaderClasses)
                 .append(",\n  \"integrity\": ").append("built".equals(status) ? quote(integrity) : "null")
                 .append(",\n  \"nativeBackend\": ").append(quote(nativeBackend))
-                .append(",\n  \"nativeOutput\": ").append("built".equals(status)
-                        ? quote(externalFiles.isEmpty() ? "embedded" : "external") : "null")
+                .append(",\n  \"nativeOutput\": ").append("built".equals(status) ? quote(outputMode) : "null")
+                .append(",\n  \"directLibraries\": [")
+                .append(storedLibraries.stream().map(Report::quote).collect(java.util.stream.Collectors.joining(", ")))
+                .append(']')
                 .append(",\n  \"externalLibraries\": [")
                 .append(externalFiles.stream().map(Report::quote).collect(java.util.stream.Collectors.joining(", ")))
                 .append(']')

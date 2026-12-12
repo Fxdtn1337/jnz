@@ -48,7 +48,7 @@ def exercise(folder, compiler, runtimes, steps):
         out.write(folder / "Probe.class", "Probe.class")
     run("reject-ordinary-jar", [*cli, "verify", "--input", original, "--sha256", digest(original)],
         "未找到 J2Rust")
-    for mode in ("external", "embedded"):
+    for mode in ("direct", "external", "embedded"):
         jar = folder / (mode + ".jar")
         run("build-" + mode, [*cli, "build", "--input", original, "--output", jar, "--native-output", mode,
                               "--include", "Probe#twice", "--strict", "--pre-obfuscation", "off",
@@ -64,7 +64,30 @@ def exercise(folder, compiler, runtimes, steps):
             if run(f"{mode}-jni-{i}", [runtime, *OPTIONS, "-Xverify:all", "-jar", jar]) != b"42":
                 raise AssertionError("incorrect JNI output")
         launch = [java, *OPTIONS, "-Xverify:all", "-jar", jar]
-        if mode == "external":
+        if mode == "direct":
+            report = json.loads((folder / "direct.jar.reports/frontend-skips.json").read_text(encoding="utf-8"))
+            assert report["nativeOutput"] == "direct" and not report["externalLibraries"]
+            assert not Path(str(jar) + ".native").exists()
+            with zipfile.ZipFile(jar) as archive:
+                libraries = [n for n in archive.namelist() if n.endswith((".dll", ".so", ".dylib"))]
+                assert libraries == report["directLibraries"] and len(libraries) == 1
+                assert not any(n.endswith(".part") for n in archive.namelist())
+                entry = archive.getinfo(libraries[0])
+                assert entry.compress_type == zipfile.ZIP_STORED and not entry.flag_bits & 1
+                image = archive.read(entry)
+                compiled = list(Path(str(jar) + ".build").rglob("jnzr_*" + Path(entry.filename).suffix))
+                assert len(compiled) == 1 and compiled[0].read_bytes() == image
+                changed = folder / "changed-direct.jar"
+                with zipfile.ZipFile(changed, "w") as damaged:
+                    for item in archive.infolist():
+                        content = archive.read(item)
+                        if item.filename == entry.filename:
+                            content = content[:-1] + bytes([content[-1] ^ 1])
+                        damaged.writestr(item, content)
+            run("direct-change-verify", [*cli, "verify", "--input", changed, "--sha256", digest(changed)],
+                "内置动态库 SHA-256")
+            run("direct-change-launch", [*launch[:-1], changed], "内置动态库 SHA-256")
+        elif mode == "external":
             files = list(Path(str(jar) + ".native").glob("*/*"))
             if len(files) != 1:
                 raise AssertionError("expected one native file")

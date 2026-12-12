@@ -53,10 +53,10 @@ public final class ArtifactVerifier {
                 ModuleIndex index = ModuleIndex.decode(path, new DataInputStream(new ByteArrayInputStream(bytes)));
                 String triple = match.group(1);
                 int groupId = Integer.parseInt(match.group(2));
-                if (index.blocks != 0) {
+                if (index.format != ModuleFormat.EXTERNAL_MAGIC) {
                     ModuleSource source = new ModuleSource(triple, groupId, index) {
-                        @Override InputStream chunk(int part) throws IOException {
-                            return open(zip, root + ResourcePaths.chunk(triple, groupId, part));
+                        @Override InputStream openResource(String relative) throws IOException {
+                            return open(zip, root + relative);
                         }
                     };
                     try {
@@ -64,7 +64,8 @@ public final class ArtifactVerifier {
                     } catch (IOException failure) {
                         throw new IOException("内置模块 " + source.label() + " 核验失败 " + failure.getMessage(), failure);
                     }
-                    log.accept("内置模块校验通过 " + source.label() + "，分片 " + index.blocks + " 个");
+                    log.accept("内置模块校验通过 " + source.label() + (index.format == ModuleFormat.DIRECT_MAGIC
+                            ? "，完整动态库" : "，分片 " + index.blocks + " 个"));
                     embedded++;
                     continue;
                 }

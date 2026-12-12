@@ -5,7 +5,7 @@ import java.util.Arrays;
 /** CLI 和 GUI 共用的版本与命令说明。 */
 public final class CliInfo {
     public static final String VERSION = version();
-    public static final String Versions = "2.1.0";
+    public static final String Versions = "2.2.0";
     private static final String BANNER = "J2Rust " + VERSION + "  |  JVM 字节码 → Rust / JNI";
     private static final String CONFIG = "  --config FILE      读取 UTF-8 .properties，命令行同名选项优先\n";
     private static final String FILTER = "  --include GLOB     选择包、类、方法或注解，逗号分隔，默认 *\n"
@@ -73,7 +73,7 @@ public final class CliInfo {
                 return BANNER + "\n\njava -jar j2rust.jar build --input APP.jar --output PROTECTED.jar [选项]\n\n"
                         + CONFIG + FILTER + PROTECTION
                         + "  --native-backend rust|zig     默认 rust\n"
-                        + "  --native-output embedded|external  内置库或在输出 JAR 旁单独生成动态库\n"
+                        + "  --native-output embedded|direct|external  JAR 内分片（默认）、JAR 内原样存放、外置库\n"
                         + "  --integrity module|jar  默认校验原生模块，jar 在首次 JNI 绑定前另校验 JAR 条目\n"
                         + "  --targets host|TRIPLE,...     默认 host，例如 x86_64-windows-gnu\n"
                         + "  --rustc FILE / --zig FILE     指定本地编译器\n"

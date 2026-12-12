@@ -27,8 +27,21 @@ final class ModuleTransfer {
         ModuleIndex index = module.index;
         ModuleBudget budget = new ModuleBudget(index.length);
         MessageDigest digest = DigestCodec.sha256();
-        MessageDigest stored = DigestCodec.sha256();
         byte[] plainBuffer = new byte[16_384];
+        if (index.format == ModuleFormat.DIRECT_MAGIC) {
+            try (InputStream in = module.directLibrary()) {
+                int count;
+                while ((count = in.read(plainBuffer)) != -1) {
+                    budget.accept(count);
+                    digest.update(plainBuffer, 0, count);
+                    out.write(plainBuffer, 0, count);
+                }
+            }
+            if (!budget.complete() || !MessageDigest.isEqual(index.digest, digest.digest()))
+                throw new IOException("内置动态库 SHA-256 或长度校验失败 " + module.label());
+            return;
+        }
+        MessageDigest stored = DigestCodec.sha256();
         byte[] compressedBuffer = new byte[16_384];
         for (int part = 0; part < index.blocks; part++) {
             try (InputStream in = module.chunk(part)) {

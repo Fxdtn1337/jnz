@@ -19,9 +19,13 @@ class ModuleSource {
         this.index = index;
     }
 
+    InputStream openResource(String relative) throws IOException { return PackedResources.require(relative); }
+
     InputStream chunk(int index) throws IOException {
-        return PackedResources.require(ResourcePaths.chunk(target, group, index));
+        return openResource(ResourcePaths.chunk(target, group, index));
     }
+
+    InputStream directLibrary() throws IOException { return openResource(ResourcePaths.direct(target, group)); }
 
     String label() { return target + "/" + group; }
 }

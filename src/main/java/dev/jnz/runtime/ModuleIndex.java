@@ -12,12 +12,14 @@ import java.security.MessageDigest;
 
 /** 固定长模块索引，认证解码后的动态库和存储帧流。 */
 final class ModuleIndex {
+    final int format;
     final int blocks;
     final long length;
     final byte[] digest;
     final byte[] storedDigest;
 
-    private ModuleIndex(int blocks, long length, byte[] digest, byte[] storedDigest) {
+    private ModuleIndex(int format, int blocks, long length, byte[] digest, byte[] storedDigest) {
+        this.format = format;
         this.blocks = blocks;
         this.length = length;
         this.digest = digest;
@@ -31,13 +33,13 @@ final class ModuleIndex {
     static ModuleIndex decode(String name, DataInputStream stream) throws IOException {
         try (DataInputStream input = stream) {
             int magic = input.readInt();
-            if (magic == ModuleFormat.EXTERNAL_MAGIC) {
+            if (magic == ModuleFormat.EXTERNAL_MAGIC || magic == ModuleFormat.DIRECT_MAGIC) {
                 long length = input.readLong();
-                if (length < 1 || length > ResourceLimits.MODULE_BYTES) throw new IOException("外置库长度超限");
+                if (length < 1 || length > ResourceLimits.MODULE_BYTES) throw new IOException("动态库长度超限");
                 byte[] hash = new byte[ResourceLimits.DIGEST_BYTES];
                 input.readFully(hash);
                 BinaryStream.end(input, name);
-                return new ModuleIndex(0, length, hash, null);
+                return new ModuleIndex(magic, 0, length, hash, null);
             }
             if (magic != ModuleFormat.INDEX_MAGIC) throw new IOException("未知模块索引版本");
             int count = input.readInt();
@@ -50,13 +52,13 @@ final class ModuleIndex {
             if (count < 1 || count > ResourceLimits.MODULE_BLOCKS || size < count || size > ResourceLimits.MODULE_BYTES
                     || size > (long) count * ModuleFormat.FRAME_BYTES)
                 throw new IOException("模块索引损坏");
-            return new ModuleIndex(count, size, digest, storedDigest);
+            return new ModuleIndex(magic, count, size, digest, storedDigest);
         }
     }
 
     /** 在交给 JVM 前校验实际文件，读取量受索引声明的长度约束。 */
     void verifyFile(Path file) throws IOException {
-        String kind = blocks == 0 ? "外置动态库" : "临时动态库";
+        String kind = format == ModuleFormat.EXTERNAL_MAGIC ? "外置动态库" : "临时动态库";
         BasicFileAttributes attrs;
         try {
             attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);

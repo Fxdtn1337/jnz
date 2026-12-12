@@ -7,6 +7,7 @@ import java.util.zip.*;
 
 final class Archive {
     final Map<String, byte[]> entries = new LinkedHashMap<>();
+    final Set<String> storedLibraries = new LinkedHashSet<>();
     private final Map<String, String> comments = new HashMap<>();
     private Archive() {}
 
@@ -66,7 +67,7 @@ final class Archive {
                     // Boot 按偏移直接读取嵌套依赖，并用条目注释标记 requiresUnpack。
                     entry.setComment(comments.get(name));
                     byte[] data = entries.get(name);
-                    if (name.startsWith("BOOT-INF/lib/") && !entry.isDirectory()) {
+                    if (storedLibraries.contains(name) || (name.startsWith("BOOT-INF/lib/") && !entry.isDirectory())) {
                         CRC32 crc = new CRC32();
                         crc.update(data);
                         entry.setMethod(ZipEntry.STORED);

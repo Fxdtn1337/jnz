@@ -199,18 +199,36 @@ public final class Bundle {
         putMetadata(entries, layout, ResourcePaths.moduleIndex(target, groupId), bytes.toByteArray());
     }
 
+    public static String addDirect(Map<String, byte[]> entries, Layout layout, String target, int groupId,
+                                   Path library) throws IOException {
+        long size = Files.size(library);
+        if (size < 1 || size > Integer.MAX_VALUE - 8L || size > ResourceLimits.MODULE_BYTES)
+            throw new IOException("动态库长度超限 " + library);
+        byte[] image = Files.readAllBytes(library);
+        if (image.length != size) throw new IOException("构建期间动态库长度发生变化 " + library);
+        String path = layout.resourceRoot + ResourcePaths.direct(target, groupId);
+        put(entries, path, image);
+        addLibraryIndex(entries, layout, target, groupId, ModuleFormat.DIRECT_MAGIC, size, DigestCodec.hash(image));
+        return path;
+    }
+
     public static String addExternal(Map<String, byte[]> entries, Layout layout, String target, int groupId,
                                      Path library) throws IOException {
         long length = Files.size(library);
         if (length < 1 || length > ResourceLimits.MODULE_BYTES) throw new IOException("动态库长度超限 " + library);
         byte[] digest = DigestCodec.hash(library);
+        addLibraryIndex(entries, layout, target, groupId, ModuleFormat.EXTERNAL_MAGIC, length, digest);
+        return ResourcePaths.external(target, groupId, digest);
+    }
+
+    private static void addLibraryIndex(Map<String, byte[]> entries, Layout layout, String target, int groupId,
+                                        int magic, long length, byte[] digest) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
-        out.writeInt(ModuleFormat.EXTERNAL_MAGIC);
+        out.writeInt(magic);
         out.writeLong(length);
         out.write(digest);
         putMetadata(entries, layout, ResourcePaths.moduleIndex(target, groupId), bytes.toByteArray());
-        return ResourcePaths.external(target, groupId, digest);
     }
 
     private static void putMetadata(Map<String, byte[]> entries, Layout layout, String path, byte[] data) throws IOException {
