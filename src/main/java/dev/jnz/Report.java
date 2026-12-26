@@ -12,6 +12,22 @@ import java.util.Collections;
 final class Report {
     private Report() {}
 
+    static byte[] compilation(byte[] report, List<List<Program>> groups, int methodLimit, int budget, boolean byPackage) {
+        String original = new String(report, StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder(original.substring(0, original.lastIndexOf('}')))
+                .append(",\n  \"compilation\":{\"scope\":").append(quote(byPackage ? "package" : "global"))
+                .append(",\"methodLimit\":").append(methodLimit).append(",\"irBudget\":").append(budget).append(",\"modules\":[");
+        for (int i = 0; i < groups.size(); i++) {
+            if (i > 0) out.append(',');
+            List<Program> methods = groups.get(i);
+            long bytes = 0; Set<Integer> owners = new java.util.HashSet<>();
+            for (Program method : methods) { bytes += method.code.length / 3L * 9; owners.add(method.classId); }
+            out.append("{\"id\":").append(i).append(",\"methods\":").append(methods.size())
+                    .append(",\"classes\":").append(owners.size()).append(",\"estimatedIrBytes\":").append(bytes).append('}');
+        }
+        return out.append("]}\n}\n").toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     static String transforms(java.util.Map<String,Integer> counts) {
         return counts.entrySet().stream().map(e -> quote(e.getKey()) + ":" + e.getValue())
                 .collect(java.util.stream.Collectors.joining(", ", "{", "}"));

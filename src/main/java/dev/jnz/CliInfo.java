@@ -26,7 +26,9 @@ public final class CliInfo {
             + "  --vm-coverage direct|full|partial      build 默认 full，emit-rust 默认 direct\n"
             + "  --vm-include GLOB                      partial 模式选取 VM 方法\n"
             + "  --jni-bridges N                        桥接组目标数，1–256\n"
-            + "  --module-size SIZE                     按估计的 IR 大小分组，支持 K/M\n";
+            + "  --module-size SIZE                     每批 IR 预算，默认 16M，支持 K/M\n"
+            + "  --module-methods N                     每批方法数目标，默认 4096，0 不限\n"
+            + "  --module-scope global|package           默认 global 跨包合并，package 按包分组\n";
 
     private CliInfo() {}
 

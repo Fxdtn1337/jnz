@@ -174,7 +174,7 @@ public final class Main {
             return;
         }
         int chunk = nativeOutput.equals("embedded") ? opt.size("shard-size", 1 << 20) : 0;
-        int budget = opt.size("module-size", 1 << 20);
+        int budget = opt.size("module-size", 16 << 20);
         String backend = opt.get("native-backend", "rust");
         if (!backend.equals("rust") && (!backend.equals("zig") || emit))
             throw new IllegalArgumentException("原生后端使用 rust 或 zig，emit-rust 只生成 Rust");
@@ -205,8 +205,12 @@ public final class Main {
             throw new IllegalArgumentException("使用 --vm-coverage direct、full 或 partial --vm-include GLOB");
         }
         int requestedBridges = opt.bridgeCount();
-        List<List<Program>> groups = group(result.programs, budget, requestedBridges);
-        log.accept("JNI 桥接组 " + groups.size() + " 个，每个类使用同一个桥接组。");
+        int methodLimit = Integer.parseInt(opt.get("module-methods", "4096"));
+        boolean byPackage = opt.get("module-scope", "global").equals("package");
+        List<List<Program>> groups = ModuleGrouping.group(result.programs, budget, methodLimit, requestedBridges, byPackage);
+        log.accept("JNI 编译模块 " + groups.size() + " 个，共 " + result.programs.size() + " 个方法，"
+                + (byPackage ? "按包分组" : "跨包合并") + "，每批方法目标 " + (methodLimit == 0 ? "不限" : methodLimit)
+                + "，IR 预算 " + budget / (1024 * 1024) + " MiB，同一类保留在一个模块。");
         Set<String> targets = new LinkedHashSet<String>();
         for (String target : opt.get("targets", "host").split(",", -1)) {
             target = target.trim();
@@ -240,7 +244,11 @@ public final class Main {
             }
             Bundle.addGroup(entries, layout, groupId, classes);
             for (String target : targets) {
-                log.accept("编译 " + target + "，模块 " + groupId + "，" + group.size() + " 个方法");
+                int completed = 0;
+                for (int prior = 0; prior < groupId; prior++) completed += groups.get(prior).size();
+                listener.progress("编译 " + target + "，模块 " + (groupId + 1) + "/" + groups.size(), completed, result.programs.size());
+                log.accept("编译 " + target + "，模块 " + (groupId + 1) + "/" + groups.size() + "，本批 " + group.size()
+                        + " 个方法，已完成 " + completed + "/" + result.programs.size());
                 Path directory = work.resolve(target).resolve("group-" + groupId);
                 List<Path> library = backend.equals("rust")
                         ? RustCompiler.compile(group, directory, target, zig, rustc, direct,
@@ -250,6 +258,7 @@ public final class Main {
                                 bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod(),
                                 opt.has("android-ndk") ? opt.path("android-ndk").toString() : null, Integer.parseInt(opt.get("android-api", "26")));
                 if (library.size() != 1) throw new IOException("模块产物数量异常 " + directory);
+                listener.progress("编译完成 " + target + "，模块 " + (groupId + 1) + "/" + groups.size(), completed + group.size(), result.programs.size());
                 if (external) {
                     String relative = Bundle.addExternal(entries, layout, target, groupId, library.get(0));
                     externalFiles.put(libraries.resolve(relative), library.get(0));
@@ -276,6 +285,7 @@ public final class Main {
                 result.compactedPools, result.preservedPools, launch, externalFiles.keySet().stream()
                         .map(path -> output.getParent().relativize(path).toString().replace(File.separatorChar, '/'))
                         .collect(java.util.stream.Collectors.toList()), archive.storedLibraries, integrity, layout.loaderStats);
+        json = Report.compilation(json, groups, methodLimit, budget, byPackage);
         // 报告单独交付，避免在分发 JAR 中附带完整的源码方法映射。
         if (emit) {
             publishReport(report, json, listener);
@@ -308,56 +318,4 @@ public final class Main {
             throw new IOException("输入、输出和报告必须使用独立路径 " + a);
     }
 
-    private static List<List<Program>> group(List<Program> programs, int budget, int requested) {
-        Map<Integer,List<Program>> classes = new LinkedHashMap<Integer,List<Program>>();
-        for (Program p : programs) classes.computeIfAbsent(p.classId, k -> new ArrayList<Program>()).add(p);
-        List<List<Program>> groups = new ArrayList<List<Program>>();
-        List<Program> current = null;
-        String previous = null;
-        long used = 0;
-        for (List<Program> methods : classes.values()) {
-            String owner = methods.get(0).owner;
-            int slash = owner.lastIndexOf('/');
-            String pkg = slash < 0 ? "" : owner.substring(0, slash);
-            long size = 0;
-            for (Program method : methods) size += 9L * (method.code.length / 3);
-            if (current == null || !pkg.equals(previous) || used + size > budget) {
-                current = new ArrayList<Program>();
-                groups.add(current);
-                used = 0;
-            }
-            previous = pkg;
-            current.addAll(methods);
-            used += size;
-        }
-        while (groups.size() < requested) {
-            int selected = -1, largest = 1;
-            for (int i = 0; i < groups.size(); i++) {
-                int count = countClasses(groups.get(i));
-                if (count > largest) {
-                    selected = i;
-                    largest = count;
-                }
-            }
-            if (selected < 0) break;
-            List<Program> methods = groups.get(selected);
-            int middleClass = largest / 2;
-            int split = 1;
-            for (; split < methods.size(); split++) {
-                if (methods.get(split).classId != methods.get(split - 1).classId && --middleClass == 0) break;
-            }
-            groups.set(selected, new ArrayList<>(methods.subList(0, split)));
-            groups.add(selected + 1, new ArrayList<>(methods.subList(split, methods.size())));
-        }
-        return groups;
-    }
-
-    private static int countClasses(List<Program> methods) {
-        int count = 0, previous = -1;
-        for (Program method : methods) {
-            if (method.classId != previous) count++;
-            previous = method.classId;
-        }
-        return count;
-    }
 }

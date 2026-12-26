@@ -22,7 +22,7 @@ public final class BuildConfig {
             "java-bridges", "transforms", "pre-obfuscation", "flow-profile", "bytecode-profile", "string-cipher", "main-class",
             "android-tools", "android-java", "android-api", "apk-mode", "work-dir");
     private static final Set<String> BUILD_OPTIONS = names("input", "include", "exclude", "report", "strict",
-            "output", "targets", "shard-size", "module-size", "work-dir", "zig", "rustc", "vm-coverage",
+            "output", "targets", "shard-size", "module-size", "module-methods", "module-scope", "work-dir", "zig", "rustc", "vm-coverage",
             "vm-include", "jni-bridges", "transforms", "pre-obfuscation", "native-backend", "flow-profile", "bytecode-profile", "string-cipher",
             "loader-bytecode-profile", "loader-flow-profile", "loader-string-cipher",
             "java-bridges", "loader-codec", "main-class", "native-output", "integrity", "android-ndk", "android-api",
@@ -93,6 +93,11 @@ public final class BuildConfig {
 
     static void validateChoice(String name, String value) {
         switch (name) {
+            case "module-scope": requireChoice(name, value, "global", "package"); break;
+            case "module-methods":
+                try { if (Integer.parseInt(value) < 0) throw new NumberFormatException(); }
+                catch (NumberFormatException e) { throw new IllegalArgumentException("module-methods 需要非负整数，0 表示不限"); }
+                break;
             case "apk-mode": requireChoice(name, value, "both", "bytecode", "native"); break;
             case "apk-sign": requireChoice(name, value, "debug", "unsigned"); break;
             case "apk-signature-check": requireChoice(name, value, "signer", "off"); break;

@@ -17,9 +17,17 @@ public final class AndroidWorkbenchProbe {
                 Field argv = WorkbenchForm.Job.class.getDeclaredField("args"); argv.setAccessible(true);
                 List<String> command = Arrays.asList((String[]) argv.get(job));
                 for (String option : Arrays.asList("--native-backend=zig", "--targets=host", "--apk-mode=both",
-                        "--apk-signature-check=signer", "--apk-resources=rename"))
+                        "--apk-signature-check=signer", "--apk-resources=rename", "--module-scope=global"))
                     if (!command.contains(option)) throw new AssertionError("GUI missing " + option + " " + command);
                 if (!job.output.toString().endsWith("-native.apk")) throw new AssertionError("APK output suffix");
+                Field fields = WorkbenchForm.class.getDeclaredField("fields"); fields.setAccessible(true);
+                Map<?, ?> editors = (Map<?, ?>) fields.get(form);
+                ((JTextField) editors.get("module-methods")).setText("16384");
+                ((JTextField) editors.get("module-size")).setText("64M");
+                WorkbenchForm.Job bulk = form.prepare(true);
+                List<String> bulkArgs = Arrays.asList(bulk.args);
+                if (!bulkArgs.contains("--module-methods=16384") || !bulkArgs.contains("--module-size=64M"))
+                    throw new AssertionError("GUI large-batch settings were not forwarded");
                 Field targets = WorkbenchForm.class.getDeclaredField("targets"); targets.setAccessible(true);
                 TargetPicker picker = (TargetPicker) targets.get(form);
                 Field options = TargetPicker.class.getDeclaredField("buttons"); options.setAccessible(true);

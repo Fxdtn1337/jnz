@@ -236,6 +236,18 @@ java -jar out\j2rust.jar emit-rust --help
 
 ## 转换边界
 
+### 一万方法与大批量编译
+
+「编译环境」中的「每批方法数」可填 `4096`、`8192`、`16384`，填 `0` 取消方法数上限。默认使用跨包合并，单批 IR 预算由原来的 `1M` 增加到 `16M`。原有按包拆分仍可通过 `module-scope=package` 选择。同一类的 JNI 方法保留在一个库中，避免跨模块注册冲突。
+
+```powershell
+java -jar out/j2rust.jar build --input large.jar --output large-native.jar --module-methods 8192 --module-size 64M --module-scope global --jni-bridges 1
+```
+
+旧版本即使体积未达到预算，也会在包名变化时新建模块，包较多时每批可能只有几十个方法。新默认值合并多个包，进度显示当前批次、方法总数和完成数量，报告的 `compilation.modules` 列出每批的方法数、类数与估计 IR 体积。`module-methods` 和 `module-size` 都是分组目标，单个类超过目标时仍会整类编译。`jni-bridges` 是期望的最少桥接组数，将它设得较大会主动拆分批次。
+
+批量设置只改变编译分组。前端不支持或被规则排除的方法仍会记录到报告，严格模式可阻止带跳过项的发布。可用 `python scripts/verify_bulk.py --backend rust` 运行跨 60 个包、12000 方法的回归。
+
 ### JVM 语法测试包
 
 用 `java -Xverify:all -ea -jar demo/JvmSyntaxMatrix.jar` 运行多版本测试包。Java 8 执行基础用例，较新的 JVM 会继续执行对应版本的扩展。完整运行会打印 `JVM_MATRIX_OK`。检查转换范围可运行以下命令。

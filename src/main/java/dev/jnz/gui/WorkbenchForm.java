@@ -52,6 +52,7 @@ final class WorkbenchForm extends JPanel implements Scrollable {
     private JComboBox<Choice> apkOptions;
     private final JComboBox<Choice> apkSignature = choices("apk-signature-check", "APK 签名校验", "signer", "校验签名证书", "off", "关闭");
     private final JComboBox<Choice> apkResources = choices("apk-resources", "APK 资源混淆", "rename", "混淆资源文件路径", "off", "关闭");
+    private final JComboBox<Choice> moduleScope = choices("module-scope", "编译分组", "global", "跨包合并（大批量）", "package", "每个包单独分组");
     private final Map<String, JTextField> fields = new LinkedHashMap<>();
     private final JFrame frame;
     private final Consumer<String> notification;
@@ -276,10 +277,12 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         inputs.add(apkSignature); inputs.add(apkResources);
         section(form, 12, "模块分组");
         row(form, 13, "JNI 桥接组数", text("jni-bridges", "JNI 桥接组数"), null);
-        row(form, 14, "模块大小", text("module-size", "模块大小"), null);
-        row(form, 15, "资源分片大小", text("shard-size", "资源分片大小"), null);
-        row(form, 16, "资源分片编码", loader, null);
-        note(form, 17, "APK 按原生库自动选 Android ABI。native 模式要求 minSdk 26，输出使用调试签名。");
+        row(form, 14, "每批方法数", text("module-methods", "每个编译模块的方法数目标"), null);
+        row(form, 15, "编译分组", moduleScope, null); inputs.add(moduleScope);
+        row(form, 16, "模块大小", text("module-size", "模块大小"), null);
+        row(form, 17, "资源分片大小", text("shard-size", "资源分片大小"), null);
+        row(form, 18, "资源分片编码", loader, null);
+        note(form, 19, "默认每批 4096 个方法、跨包合并、16M IR。方法数填 0 可取消上限，包内整类不会拆分。");
         return form;
     }
 
@@ -288,7 +291,7 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         wrap.setBackground(PAPER);
         wrap.setBorder(new EmptyBorder(6, 19, 12, 19));
         // Keep the settings top-aligned when the viewport offers more room.
-        GridBagConstraints end = constraints(0, 20, 3, 1);
+        GridBagConstraints end = constraints(0, 30, 3, 1);
         end.weighty = 1;
         JPanel filler = new JPanel();
         filler.setOpaque(false);
@@ -339,7 +342,9 @@ final class WorkbenchForm extends JPanel implements Scrollable {
     private JTextField text(String key, String accessibleName) {
         JTextField field = StudioStyle.field(key, accessibleName);
         if (key.equals("jni-bridges")) field.putClientProperty("hint", "默认 1，最多 256");
-        if (key.equals("module-size") || key.equals("shard-size")) field.putClientProperty("hint", "默认 1M");
+        if (key.equals("module-size")) field.putClientProperty("hint", "默认 16M，可写 64M / 128M");
+        if (key.equals("shard-size")) field.putClientProperty("hint", "默认 1M");
+        if (key.equals("module-methods")) field.putClientProperty("hint", "默认 4096，可填 8192 / 16384，0 不限");
         if (key.equals("vm-include")) field.putClientProperty("hint", "选择按模式使用 VM 后填写");
         fields.put(key, field);
         inputs.add(field);
@@ -466,6 +471,7 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         select(backend, values);
         select(apkOptions, values);
         select(apkSignature, values); select(apkResources, values);
+        select(moduleScope, values);
         select(javaBridges, values);
         select(loader, values);
         select(packaging, values);
@@ -527,6 +533,7 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         result.put("apk-mode", key(apkOptions));
         result.put("apk-signature-check", key(apkSignature));
         result.put("apk-resources", key(apkResources));
+        result.put("module-scope", key(moduleScope));
         result.put("targets", targets.value());
         if (!key(vm).isEmpty()) result.put("vm-coverage", key(vm));
         return result;

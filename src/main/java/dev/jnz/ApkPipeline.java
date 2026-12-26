@@ -102,7 +102,7 @@ final class ApkPipeline {
         if (!inspect) option(command, "output", translated.toString());
         option(command, "report", innerReport.toString());
         for (String key : Arrays.asList("include", "exclude", "strict", "java-bridges", "transforms", "pre-obfuscation",
-                "flow-profile", "bytecode-profile", "string-cipher", "vm-coverage", "vm-include", "module-size", "jni-bridges",
+                "flow-profile", "bytecode-profile", "string-cipher", "vm-coverage", "vm-include", "module-size", "module-methods", "module-scope", "jni-bridges",
                 "loader-bytecode-profile", "loader-flow-profile", "loader-string-cipher", "rustc", "zig", "native-backend", "android-ndk")) {
             if (bytecode && !Arrays.asList("include", "exclude", "transforms").contains(key)) continue;
             if (opt.has(key)) option(command, key, opt.get(key, ""));
