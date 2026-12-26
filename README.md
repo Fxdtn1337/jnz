@@ -4,6 +4,8 @@
 
 喜欢不妨点个star
 
+扩展混淆来源于grunt混淆器[grunt](https://github.com/SpartanB312/Grunt)
+
 部署前用目标 JDK 和平台跑一遍原包与转换包的回归，再核对构建报告中的跳过项、初始化器和 JVM 链接桥。
 
 J2Rust 把 JAR 里的 Java 方法编译成 Rust 和 JNI 动态库。构建完成后，调用方仍然使用原来的 JAR 入口。想知道哪些方法会被转换，可以先运行 `inspect`。想看生成的 Rust，可以运行 `emit-rust`。
