@@ -2,6 +2,7 @@ package dev.jnz.gui;
 
 import dev.jnz.backend.NativeCompiler;
 import dev.jnz.runtime.Bootstrap;
+import dev.jnz.runtime.PlatformTarget;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -78,6 +79,7 @@ final class TargetPicker extends JPanel {
     }
 
     private static String title(String target) {
+        if (PlatformTarget.ANDROID.contains(target)) return "Android · " + PlatformTarget.androidAbi(target);
         int separator = target.indexOf('-');
         String arch = target.startsWith("x86_64-") ? "x64" : "ARM64";
         switch (target.substring(separator + 1)) {

@@ -12,6 +12,7 @@ J2Rust 把 JAR 里的 Java 方法编译成 Rust 和 JNI 动态库。构建完成
 
 | 版本 | 说明 |
 | --- | --- |
+| `2.3.0` | [下载 JAR、源码和 Android 工具](https://github.com/Fxdtn1337/jnz/releases/tag/v2.3.0)。新增 APK、多 DEX、四 ABI JNI、签名校验和资源路径混淆。 |
 | `2.2.1` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.2.1)。检查方法时显示进度并支持取消，降低大资源包的内存占用，支持旧版 Eclipse 启动类。 |
 | `2.2.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.2.0)。新增「直输 DLL」，可在一个 JAR 中交付完整动态库。 |
 | `2.1.0` | [下载 JAR 和源码](https://github.com/Fxdtn1337/jnz/releases/tag/v2.1.0)。支持 Spring Boot 可执行 JAR、外置动态库和交付核验，新增独立字节码混淆命令并更新桌面工作台。 |
@@ -37,7 +38,60 @@ java -jar out\j2rust.jar
 
 点击「检查方法」后，底部显示当前阶段、条目进度和用时。可以切换页面或点击「取消检查」。取消会在当前处理步骤结束后生效，并保留上一次写出的报告。检查时只读取类文件、清单和其他条目名称，构建时才读取完整资源。
 
-打开「编译环境」，点选一个或多个目标平台。Windows、Linux GNU、Linux musl 和 macOS 均提供 x64、ARM64 两种架构。默认跟随本机，点击「仅本机」恢复默认，点击「全选」选择全部 8 个目标。配置文件仍使用逗号分隔的 `targets` 列表。
+打开「编译环境」，点选一个或多个目标平台。Windows、Linux GNU、Linux musl 和 macOS 均提供 x64、ARM64，Android 提供四种 ABI，共 12 个目标。默认跟随本机，点击「仅本机」恢复默认，点击「全选」选择全部目标。配置文件仍使用逗号分隔的 `targets` 列表。
+
+## APK 与 Android native
+
+可以拖入 APK 或直接将 `.apk` 传给 `build`、`inspect`、`obfuscate`。程序读取二进制 Manifest、合并处理多个 DEX，再通过 D8 写回 DEX。资源文件内容、资源 ID、逻辑资源名称和原有 `.so` 保留，输出为重新签名的 APK。输入原包会保留。启用签名检查时按需修改 Manifest 的 Application 入口，资源混淆会同步更新资源表中的文件路径。
+
+第一次安装本地依赖需要网络。之后构建使用缓存的工具。下面的命令安装 DEX、签名工具以及官方 NDK r27d 的 API 26 链接文件，供 Zig 使用。完整 NDK 也可通过 `--android-ndk` 或 `ANDROID_NDK_HOME` 指定。
+
+```powershell
+python scripts/setup_android_tools.py --ndk-api 26
+java -jar out/j2rust.jar build --input app.apk --output app-protected.apk
+```
+
+APK 默认 `apk-mode=both`，应用字节码预混淆后将可转换方法编译成 Android JNI 库，默认使用 Zig。`apk-mode=bytecode` 仅处理字节码，`apk-mode=native` 关闭应用预混淆后执行 native 转换。已有的第三方 `.so` 会保留，native 保护应用于本次转换的 Java 方法。
+
+```powershell
+java -jar out/j2rust.jar build --input app.apk --output app-bytecode.apk --apk-mode bytecode
+java -jar out/j2rust.jar build --input app.apk --output app-native.apk --apk-mode native
+java -jar out/j2rust.jar inspect --input app.apk --report out/apk-inspect.json
+```
+
+APK 的 `targets=host` 或 `auto` 会从 `lib/<ABI>/*.so` 识别原包架构。没有 native 库时编译全部四种 Android ABI。有已有库时，显式指定的目标必须覆盖它们的全部 ABI。桌面选择 APK 时自动切到 Zig，运行时以当前进程架构识别 Android，防止把 ARM32 进程当成 ARM64。
+
+| Android ABI | 编译目标 | Rust 标准库目标 |
+| --- | --- | --- |
+| `arm64-v8a` | `aarch64-linux-android` | `aarch64-linux-android` |
+| `armeabi-v7a` | `arm-linux-androideabi` | `armv7-linux-androideabi` |
+| `x86_64` | `x86_64-linux-android` | `x86_64-linux-android` |
+| `x86` | `x86-linux-android` | `i686-linux-android` |
+
+生成的 SO 使用 Bionic libc 并设置 16 KB ELF 段对齐。模块校验目录和完整模块放在 APK 的 `assets/META-INF/jnz/` 下，同时把生成的 SO 放入标准 `lib/<ABI>/` 目录。运行时按当前 ABI 校验该库，再调用 `System.loadLibrary`，兼容系统提取与 APK 内映射。ZIP 中原样存放的 SO 条目按 16 KB 对齐，`resources.arsc` 按未压缩、4 字节对齐写入。APK 默认使用完整模块交付和模块摘要校验。
+
+默认启用 `apk-signature-check=signer`，在 `Application.onCreate` 的业务代码前校验当前签名证书的 SHA-256。没有自定义 Application 时生成一个入口，有自定义 Application 时注入已有方法或生成 `onCreate`。API 28 及以上读取 `SigningInfo.getApkContentsSigners()`，API 26–27 读取 `PackageInfo.signatures`。当前支持单一签名证书，缺少证书、证书不匹配或出现多个当前签名者会抛出 `SecurityException`。
+
+默认启用 `apk-resources=rename`，对 `resources.arsc` 全局字符串池引用的 `res/` 文件做等长随机改名，同步修改资源表和 DEX 中完全匹配的字面路径。资源 ID、`R` 类引用、逻辑资源名称和资源文件内容保持一致，`.9.png` 后缀保留。`assets/` 文件路径保持原样。使用原始资源路径进行拼接、自有 native 文件操作的应用可设置 `--apk-resources off`。
+
+```powershell
+java -jar out/j2rust.jar build --input app.apk --output app-protected.apk --apk-signature-check signer --apk-resources rename
+```
+
+`android-api` 默认读取 APK 的 `minSdkVersion`，必须与本地 NDK 的 API 链接文件对应，且不能高于原包的最低 SDK。native Loader 使用 `java.lang.invoke` 和 `java.nio.file`，因此 native 和 both 模式要求原包 `minSdkVersion >= 26`。仅字节码模式按原最低 SDK 输出 DEX。DEX 转换失败、原生库架构不匹配或 D8 失败时不会发布输出 APK，诊断保存在工作目录。
+
+签名默认采用 `apk-sign=debug`，输出后验证签名，并核对注入的证书摘要。调试签名与原证书不同，发布到应用商店时使用 `--apk-sign unsigned --apk-cert-sha256 <最终发布证书摘要>`，然后用自己的发布密钥签名。使用 Play App Signing 时填写实际分发 APK 的应用签名证书摘要。`--apk-signature-check off` 可关闭注入。原应用的已有签名校验、服务器证书绑定和系统签名权限需要由应用维护者重新确认。当前流程处理完整 APK，分包安装中的资源或 ABI 拆分 APK 需要先合并。
+
+Rust 后端需要另外安装对应 Android 标准库以及完整 NDK 的 Clang 链接器，链接文件子集只供 Zig 使用。DEX 与签名工具需要 Java 17，可用 `--android-java` 指定。工具目录默认 `out/tools/android`，也可设置 `--android-tools`。
+
+```powershell
+python scripts/verify_apk.py
+python scripts/verify_apk_signatures.py
+```
+
+回归会生成双 DEX 样例，验证字节码输出、签名、资源保留、四 ABI ELF 和自动架构选择。安装本地 AAPT2 和 Android 框架 JAR 后，还会编译真实资源表并验证改名结果。签名入口回归在 Android 公共 API 测试桩上覆盖 API 26、28、35 的正确证书、错误证书、零签名和多签名，以及默认与自定义 Application。设备安装与 ART 执行状态单列在报告中，离线构建验证不会将它标记为已通过。
+
+Windows 上可通过 `python scripts/setup_android_tools.py --verification-tools --ndk-api 26` 安装资源回归所需的 AAPT2 与框架 JAR。工具版本与 SHA-256 固定在安装脚本中，NDK 文件按官方 ZIP 的成员 CRC 和长度核验。
 
 仓库附带一个 SnakeGame 样例。下面的命令先查看 `Window`，再使用仓库内的配置构建整个样例。
 

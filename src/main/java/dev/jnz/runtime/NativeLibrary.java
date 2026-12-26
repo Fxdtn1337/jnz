@@ -8,6 +8,8 @@ import java.net.URISyntaxException;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.security.CodeSource;
+import java.security.MessageDigest;
+import java.io.InputStream;
 
 /** 拼接并校验模块，再交给 JVM 和操作系统的标准动态库加载器。 */
 final class NativeLibrary {
@@ -19,6 +21,27 @@ final class NativeLibrary {
             module = new ModuleSource(target, group);
         } catch (IOException error) {
             throw new IOException("无法读取本机模块 " + target + " / " + group + "，请检查构建目标和模块索引", error);
+        }
+        if (PlatformTarget.ANDROID.contains(target)) {
+            String name = "jnz_" + DigestCodec.hex(module.index.digest).substring(0, 20);
+            String path = "/lib/" + PlatformTarget.androidAbi(target) + "/lib" + name + ".so";
+            try (InputStream in = NativeLibrary.class.getResourceAsStream(path)) {
+                if (in != null) {
+                    MessageDigest digest = DigestCodec.sha256();
+                    long length = 0;
+                    byte[] buffer = new byte[65536];
+                    for (int count; (count = in.read(buffer)) != -1;) {
+                        length += count;
+                        if (length > module.index.length) throw new IOException("Android JNI 库长度越界");
+                        digest.update(buffer, 0, count);
+                    }
+                    if (length != module.index.length || !MessageDigest.isEqual(digest.digest(), module.index.digest))
+                        throw new IOException("Android JNI 库摘要不匹配");
+                    // 使用应用 ClassLoader 的 native 搜索路径，兼容系统解压和 APK 内直接映射。
+                    System.loadLibrary(name);
+                    return;
+                }
+            }
         }
         if (module.index.format == ModuleFormat.EXTERNAL_MAGIC) {
             Path jar = applicationJar();

@@ -1,6 +1,7 @@
 package dev.jnz.backend;
 
 import dev.jnz.frontend.Program;
+import dev.jnz.runtime.PlatformTarget;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -11,16 +12,14 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 /** 将同一分片内的全部方法编译为标准 JNI 动态库，无网络操作。 */
 public final class NativeCompiler {
-    private static final Set<String> TARGETS = Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(
-            "x86_64-windows-gnu", "aarch64-windows-gnu", "x86_64-linux-gnu", "aarch64-linux-gnu",
-            "x86_64-linux-musl", "aarch64-linux-musl", "x86_64-macos", "aarch64-macos")));
+    private static final Set<String> TARGETS = PlatformTarget.SUPPORTED;
     private NativeCompiler() {}
 
     public static Set<String> supportedTargets() { return TARGETS; }
@@ -28,6 +27,14 @@ public final class NativeCompiler {
     public static List<Path> compile(List<Program> programs, Path work, String target, String zig,
                                      Set<Integer> directIds, String bridgeOwner, String registerMethod,
                                      String runtimeOwner, String runtimeMethod)
+            throws IOException, InterruptedException {
+        return compile(programs, work, target, zig, directIds, bridgeOwner, registerMethod,
+                runtimeOwner, runtimeMethod, null, 26);
+    }
+
+    public static List<Path> compile(List<Program> programs, Path work, String target, String zig,
+                                     Set<Integer> directIds, String bridgeOwner, String registerMethod,
+                                     String runtimeOwner, String runtimeMethod, String androidNdk, int androidApi)
             throws IOException, InterruptedException {
         if (!TARGETS.contains(target)) throw new IOException("Unsupported Zig target: " + target);
         if (programs.isEmpty()) return Collections.emptyList();
@@ -59,8 +66,14 @@ public final class NativeCompiler {
         String executable = zig == null || zig.isEmpty() ? "zig" : zig;
         if (Paths.get(executable).getParent() != null) executable = Paths.get(executable).toAbsolutePath().toString();
         Path log = directory.resolve("compiler.log");
-        Process process = new ProcessBuilder(executable, "build-lib", "module.zig", "-dynamic", "-O", "ReleaseSafe",
-                "-fstrip", "-fPIC", "-target", target, "-femit-bin=" + fileName)
+        List<String> command = new ArrayList<>(Arrays.asList(executable, "build-lib", "module.zig", "-dynamic", "-O", "ReleaseSafe",
+                "-fstrip", "-fPIC", "-target", AndroidToolchain.zigTarget(target, androidApi), "-femit-bin=" + fileName));
+        if (PlatformTarget.ANDROID.contains(target)) {
+            AndroidToolchain.configureZig(command, directory, target, androidNdk, androidApi);
+            command.add("-fsoname=" + fileName);
+            command.addAll(Arrays.asList("-z", "max-page-size=16384", "-z", "common-page-size=16384"));
+        }
+        Process process = new ProcessBuilder(command)
                 .directory(directory.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         int status;
         try {

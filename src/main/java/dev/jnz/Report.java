@@ -136,7 +136,7 @@ final class Report {
                 + ",\"javaBridges\":" + launch.javaBridges(programs)
                 + ",\"reason\":" + (launch.problem == null ? "null" : quote(launch.problem)) + "}";
     }
-    private static String quote(String value) {
+    static String quote(String value) {
         StringBuilder out = new StringBuilder("\"");
         for (int i=0; i<value.length(); i++) {
             char c = value.charAt(i);

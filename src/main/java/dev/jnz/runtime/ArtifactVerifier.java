@@ -27,7 +27,7 @@ public final class ArtifactVerifier {
         @Override public void write(byte[] bytes, int offset, int length) {}
     };
     private static final Pattern INDEX = Pattern.compile(
-            "((?:x86_64|aarch64)-(?:windows-gnu|linux-gnu|linux-musl|macos))/(0|[1-9][0-9]*)/index\\.bin");
+            "([a-z0-9_-]+)/(0|[1-9][0-9]*)/index\\.bin");
 
     private ArtifactVerifier() {}
 
@@ -49,7 +49,8 @@ public final class ArtifactVerifier {
                     throw new IOException("模块元数据 SHA-256 校验失败 " + path);
                 if (path.matches("(classes|groups)/[0-9]+")) continue;
                 Matcher match = INDEX.matcher(path);
-                if (!match.matches()) throw new IOException("不支持的模块目录条目 " + path);
+                if (!match.matches() || !PlatformTarget.SUPPORTED.contains(match.group(1)))
+                    throw new IOException("不支持的模块目录条目 " + path);
                 ModuleIndex index = ModuleIndex.decode(path, new DataInputStream(new ByteArrayInputStream(bytes)));
                 String triple = match.group(1);
                 int groupId = Integer.parseInt(match.group(2));
@@ -61,6 +62,14 @@ public final class ArtifactVerifier {
                     };
                     try {
                         ModuleTransfer.verifiedCopy(source, DISCARD);
+                        if (root.startsWith("assets/") && PlatformTarget.ANDROID.contains(triple)) {
+                            String nativePath = "lib/" + PlatformTarget.androidAbi(triple) + "/libjnz_"
+                                    + DigestCodec.hex(index.digest).substring(0, 20) + ".so";
+                            ModuleSource installed = new ModuleSource(triple, groupId, index) {
+                                @Override InputStream openResource(String relative) throws IOException { return open(zip, nativePath); }
+                            };
+                            ModuleTransfer.verifiedCopy(installed, DISCARD);
+                        }
                     } catch (IOException failure) {
                         throw new IOException("内置模块 " + source.label() + " 核验失败 " + failure.getMessage(), failure);
                     }
@@ -86,6 +95,7 @@ public final class ArtifactVerifier {
             String name = entries.nextElement().getName();
             String bootRoot = JarLayout.SPRING_BOOT.classRoot;
             String relative = name.startsWith(bootRoot) ? name.substring(bootRoot.length()) : name;
+            if (relative.startsWith("assets/META-INF/jnz/")) relative = relative.substring("assets/".length());
             if (!relative.startsWith("META-INF/jnz/")) continue;
             if (!names.add(name)) throw new IOException("重复的模块资源 " + name);
             if (!CATALOG.matcher(relative).matches()) continue;

@@ -1,6 +1,7 @@
 package dev.jnz.backend;
 
 import dev.jnz.frontend.Program;
+import dev.jnz.runtime.PlatformTarget;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,6 +28,14 @@ public final class RustCompiler {
                                      Set<Integer> directIds, String bridgeOwner, String registerMethod,
                                      String runtimeOwner, String runtimeMethod)
             throws IOException, InterruptedException {
+        return compile(programs, work, target, zig, rustc, directIds, bridgeOwner, registerMethod,
+                runtimeOwner, runtimeMethod, null, 26);
+    }
+
+    public static List<Path> compile(List<Program> programs, Path work, String target, String zig, String rustc,
+                                     Set<Integer> directIds, String bridgeOwner, String registerMethod,
+                                     String runtimeOwner, String runtimeMethod, String androidNdk, int androidApi)
+            throws IOException, InterruptedException {
         if (programs.isEmpty()) return Collections.emptyList();
         Path directory = emit(programs, work, directIds, bridgeOwner, registerMethod, runtimeOwner, runtimeMethod);
         String compiler = executable(rustc, "rustc");
@@ -47,9 +56,12 @@ public final class RustCompiler {
         String zigTarget = msvc ? target.replace("-gnu", "-msvc") : target;
         // GNU COFF linking uses the stack probes supplied by Rust/MinGW. Zig's weak aliases conflict with them.
         String compilerRuntime = rustTarget.endsWith("-windows-gnu") ? "-fno-compiler-rt" : "-fcompiler-rt";
-        run(directory, "zig-support.log", "Zig JNI companion", executable(zig, "zig"),
+        List<String> support = new ArrayList<>(Arrays.asList(executable(zig, "zig"),
                 "build-lib", "bridge.zig", "-static", "-O", "ReleaseSafe", "-fPIC", compilerRuntime,
-                "-target", zigTarget, "-femit-bin=" + staticLibrary);
+                "-target", AndroidToolchain.zigTarget(zigTarget, androidApi), "-femit-bin=" + staticLibrary));
+        if (PlatformTarget.ANDROID.contains(target))
+            AndroidToolchain.configureZig(support, directory, target, androidNdk, androidApi);
+        run(directory, "zig-support.log", "Zig JNI companion", support.toArray(new String[0]));
         String extension = target.contains("-windows-") ? ".dll" : target.endsWith("-macos") ? ".dylib" : ".so";
         String artifact = "jnzr_" + UUID.randomUUID().toString().replace("-", "") + extension;
         List<String> command = new ArrayList<>(Arrays.asList(compiler, "module.rs", "--edition=2021",
@@ -64,6 +76,10 @@ public final class RustCompiler {
             command.add("target-feature=-crt-static");
         }
         String linker = System.getenv("JNZ_RUST_LINKER");
+        if (PlatformTarget.ANDROID.contains(target)) {
+            if (linker == null || linker.trim().isEmpty()) linker = AndroidToolchain.rustLinker(androidNdk, target, androidApi);
+            command.addAll(Arrays.asList("-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,common-page-size=16384"));
+        }
         if (linker != null && !linker.trim().isEmpty()) {
             command.add("-C");
             command.add("linker=" + executable(linker, linker));
@@ -109,6 +125,9 @@ public final class RustCompiler {
 
     private static String rustTarget(String target, String host) throws IOException {
         switch (target) {
+            case "aarch64-linux-android": case "x86_64-linux-android": return target;
+            case "arm-linux-androideabi": return "armv7-linux-androideabi";
+            case "x86-linux-android": return "i686-linux-android";
             case "x86_64-windows-gnu":
                 return "x86_64-pc-windows-msvc".equals(host) ? host : "x86_64-pc-windows-gnu";
             case "aarch64-windows-gnu":

@@ -5,7 +5,7 @@ import java.util.Arrays;
 /** CLI 和 GUI 共用的版本与命令说明。 */
 public final class CliInfo {
     public static final String VERSION = version();
-    public static final String Versions = "2.2.1";
+    public static final String Versions = "2.3.0";
     private static final String BANNER = "J2Rust " + VERSION + "  |  JVM 字节码 → Rust / JNI";
     private static final String CONFIG = "  --config FILE      读取 UTF-8 .properties，命令行同名选项优先\n";
     private static final String FILTER = "  --include GLOB     选择包、类、方法或注解，逗号分隔，默认 *\n"
@@ -77,6 +77,15 @@ public final class CliInfo {
                         + "  --integrity module|jar  默认校验原生模块，jar 在首次 JNI 绑定前另校验 JAR 条目\n"
                         + "  --targets host|TRIPLE,...     默认 host，例如 x86_64-windows-gnu\n"
                         + "  --rustc FILE / --zig FILE     指定本地编译器\n"
+                        + "  --android-ndk DIR           本地 Android NDK，或设置 ANDROID_NDK_HOME\n"
+                        + "  --android-tools DIR         DEX 与签名工具，默认 out/tools/android\n"
+                        + "  --android-java FILE         Android 工具使用的 Java 17+\n"
+                        + "  --android-api N             native API，APK 默认读取 minSdkVersion\n"
+                        + "  --apk-mode both|bytecode|native  APK 处理方式，默认 both\n"
+                        + "  --apk-sign debug|unsigned   APK 默认调试签名并验证\n"
+                        + "  --apk-signature-check signer|off  默认注入 Application 签名校验\n"
+                        + "  --apk-cert-sha256 HEX        未签名输出最终证书的 SHA-256\n"
+                        + "  --apk-resources rename|off   默认同步混淆资源文件路径\n"
                         + "  --shard-size SIZE            单个资源分片大小，支持 K/M\n"
                         + "  --loader-bytecode-profile strong|off|LIST  单独选择 Loader 的指令混淆项\n"
                         + "  --loader-flow-profile off|balanced|strong  默认 strong\n"

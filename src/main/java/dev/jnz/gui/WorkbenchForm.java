@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,7 +47,11 @@ import static dev.jnz.gui.StudioStyle.ButtonKind.SECONDARY;
 /** Presents shared compiler options and converts form edits to the same arguments as the CLI. */
 final class WorkbenchForm extends JPanel implements Scrollable {
     private static final String[] INSPECT_KEYS = {"input", "include", "exclude", "report", "strict",
-            "java-bridges", "transforms", "pre-obfuscation", "flow-profile", "bytecode-profile", "string-cipher", "main-class"};
+            "java-bridges", "transforms", "pre-obfuscation", "flow-profile", "bytecode-profile", "string-cipher", "main-class",
+            "android-tools", "android-java", "android-api", "apk-mode", "work-dir"};
+    private JComboBox<Choice> apkOptions;
+    private final JComboBox<Choice> apkSignature = choices("apk-signature-check", "APK 签名校验", "signer", "校验签名证书", "off", "关闭");
+    private final JComboBox<Choice> apkResources = choices("apk-resources", "APK 资源混淆", "rename", "混淆资源文件路径", "off", "关闭");
     private final Map<String, JTextField> fields = new LinkedHashMap<>();
     private final JFrame frame;
     private final Consumer<String> notification;
@@ -108,16 +113,16 @@ final class WorkbenchForm extends JPanel implements Scrollable {
 
     private JPanel project() {
         JPanel form = form();
-        JTextField input = text("input", "输入 JAR");
-        JTextField output = text("output", "输出 JAR");
-        JButton browseInput = browse(input, "选择输入 JAR", FileDialog.LOAD, ".jar");
+        JTextField input = text("input", "输入文件");
+        JTextField output = text("output", "输出文件");
+        JButton browseInput = browse(input, "选择 JAR 或 APK", FileDialog.LOAD, ".jar,.apk");
         JButton drop = new JarDropButton(browseInput, this::acceptInput, notification);
         inputs.add(drop);
         form.add(drop, constraints(0, 0, 3, 1));
-        input.putClientProperty("hint", "选择或粘贴 .jar 路径");
-        output.putClientProperty("hint", "默认在源文件旁生成 -native.jar");
-        row(form, 1, "输入 JAR", input, browseInput);
-        row(form, 2, "输出 JAR", output, browse(output, "选择输出 JAR", FileDialog.SAVE, ".jar"));
+        input.putClientProperty("hint", "选择或粘贴 .jar / .apk 路径");
+        output.putClientProperty("hint", "默认在源文件旁生成 -native.jar / .apk");
+        row(form, 1, "输入文件", input, browseInput);
+        row(form, 2, "输出文件", output, browse(output, "选择输出文件", FileDialog.SAVE, ".jar,.apk"));
         row(form, 3, "交付格式", packaging, null);
         JTextField main = text("main-class", "主类入口");
         main.putClientProperty("hint", "auto 强制转换入口，Spring Boot 读取 Start-Class");
@@ -258,12 +263,23 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         JTextField zig = text("zig", "Zig 程序");
         zig.putClientProperty("hint", "自动查找 Zig");
         row(form, 4, "Zig 程序", zig, browse(zig, "选择 Zig", FileDialog.LOAD, ""));
-        section(form, 5, "模块分组");
-        row(form, 6, "JNI 桥接组数", text("jni-bridges", "JNI 桥接组数"), null);
-        row(form, 7, "模块大小", text("module-size", "模块大小"), null);
-        row(form, 8, "资源分片大小", text("shard-size", "资源分片大小"), null);
-        row(form, 9, "资源分片编码", loader, null);
-        note(form, 10, "大小可写为 64K 或 1M。Rust 和 Zig 路径留空时由 J2Rust 自动查找。");
+        row(form, 5, "Android NDK", text("android-ndk", "Android NDK 目录"), null);
+        row(form, 6, "Android 工具", text("android-tools", "DEX 与签名工具目录"), null);
+        row(form, 7, "Android Java", text("android-java", "Android 工具使用的 Java"), null);
+        row(form, 8, "Android API", text("android-api", "Android native API"), null);
+        JComboBox<Choice> apkMode = choices("apk-mode", "APK 处理方式", "both", "字节码与 native", "bytecode", "仅字节码", "native", "仅 native");
+        row(form, 9, "APK 处理", apkMode, null);
+        inputs.add(apkMode);
+        apkOptions = apkMode;
+        row(form, 10, "APK 签名校验", apkSignature, null);
+        row(form, 11, "APK 资源混淆", apkResources, null);
+        inputs.add(apkSignature); inputs.add(apkResources);
+        section(form, 12, "模块分组");
+        row(form, 13, "JNI 桥接组数", text("jni-bridges", "JNI 桥接组数"), null);
+        row(form, 14, "模块大小", text("module-size", "模块大小"), null);
+        row(form, 15, "资源分片大小", text("shard-size", "资源分片大小"), null);
+        row(form, 16, "资源分片编码", loader, null);
+        note(form, 17, "APK 按原生库自动选 Android ABI。native 模式要求 minSdk 26，输出使用调试签名。");
         return form;
     }
 
@@ -371,6 +387,10 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         String existing = value("output");
         Path previous = defaultOutput();
         fields.get("input").setText(source.getAbsolutePath());
+        if (source.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            select(backend, Collections.singletonMap("native-backend", "zig"));
+            targets.select("host");
+        }
         if (existing.isEmpty() || previous != null && previous.toString().equals(existing))
             fields.get("output").setText(defaultOutput().toString());
     }
@@ -406,7 +426,8 @@ final class WorkbenchForm extends JPanel implements Scrollable {
                 dialog.setFile(file.getName());
             }
             if (!suffix.isEmpty()) {
-                dialog.setFilenameFilter((directory, name) -> name.toLowerCase(Locale.ROOT).endsWith(suffix));
+                dialog.setFilenameFilter((directory, name) -> Arrays.stream(suffix.split(","))
+                        .anyMatch(ext -> name.toLowerCase(Locale.ROOT).endsWith(ext)));
             }
             dialog.setVisible(true);
             File[] selected = dialog.getFiles();
@@ -443,6 +464,8 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         select(loaderCipher, values);
         select(cipher, values);
         select(backend, values);
+        select(apkOptions, values);
+        select(apkSignature, values); select(apkResources, values);
         select(javaBridges, values);
         select(loader, values);
         select(packaging, values);
@@ -465,7 +488,7 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         data.putAll(options());
         // GUI paths are interpreted from the process directory, including when saved elsewhere.
         try {
-            for (String key : new String[]{"input", "output", "report", "work-dir", "rustc", "zig"}) {
+            for (String key : new String[]{"input", "output", "report", "work-dir", "rustc", "zig", "android-ndk", "android-tools", "android-java"}) {
                 String value = data.getProperty(key);
                 if (value != null) data.setProperty(key, Paths.get(value).toAbsolutePath().normalize().toString());
             }
@@ -501,6 +524,9 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         result.put("native-output", key(packaging));
         result.put("integrity", key(integrity));
         result.put("native-backend", key(backend));
+        result.put("apk-mode", key(apkOptions));
+        result.put("apk-signature-check", key(apkSignature));
+        result.put("apk-resources", key(apkResources));
         result.put("targets", targets.value());
         if (!key(vm).isEmpty()) result.put("vm-coverage", key(vm));
         return result;
@@ -517,8 +543,9 @@ final class WorkbenchForm extends JPanel implements Scrollable {
         Path source = Paths.get(value).toAbsolutePath().normalize();
         if (source.getFileName() == null) return null;
         String name = source.getFileName().toString();
-        if (name.toLowerCase(Locale.ROOT).endsWith(".jar")) name = name.substring(0, name.length() - 4);
-        return source.resolveSibling(name + "-native.jar");
+        boolean apk = name.toLowerCase(Locale.ROOT).endsWith(".apk");
+        if (name.toLowerCase(Locale.ROOT).endsWith(".jar") || apk) name = name.substring(0, name.length() - 4);
+        return source.resolveSibling(name + "-native" + (apk ? ".apk" : ".jar"));
     }
 
     Path pendingConfig() {

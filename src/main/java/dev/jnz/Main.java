@@ -62,6 +62,10 @@ public final class Main {
             ArtifactVerifier.verify(opt.path("input"), opt.get("sha256", ""), log);
             return;
         }
+        if (ApkPipeline.accepts(opt.path("input"))) {
+            ApkPipeline.execute(opt, log, listener);
+            return;
+        }
         boolean emit = opt.command.equals("emit-rust");
         boolean standalone = opt.command.equals("obfuscate");
         boolean build = opt.command.equals("build") || emit || standalone;
@@ -240,9 +244,11 @@ public final class Main {
                 Path directory = work.resolve(target).resolve("group-" + groupId);
                 List<Path> library = backend.equals("rust")
                         ? RustCompiler.compile(group, directory, target, zig, rustc, direct,
-                                bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod())
+                                bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod(),
+                                opt.has("android-ndk") ? opt.path("android-ndk").toString() : null, Integer.parseInt(opt.get("android-api", "26")))
                         : NativeCompiler.compile(group, directory, target, zig, direct,
-                                bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod());
+                                bridge.owner(), bridge.registerMethod(), layout.bootstrapOwner(), layout.bootstrapMethod(),
+                                opt.has("android-ndk") ? opt.path("android-ndk").toString() : null, Integer.parseInt(opt.get("android-api", "26")));
                 if (library.size() != 1) throw new IOException("模块产物数量异常 " + directory);
                 if (external) {
                     String relative = Bundle.addExternal(entries, layout, target, groupId, library.get(0));

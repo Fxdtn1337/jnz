@@ -18,6 +18,7 @@ final class PackedResources {
 
     static InputStream require(String name) throws IOException {
         InputStream input = PackedResources.class.getResourceAsStream(ROOT + name);
+        if (input == null) input = PackedResources.class.getResourceAsStream("/assets" + ROOT + name);
         if (input == null) throw new FileNotFoundException(ROOT + name);
         return input;
     }

@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2.3.0
+
+- 新增四种 Android ABI 的 JNI 编译目标、Bionic 链接和 16 KB ELF 对齐。
+- 新增 APK 专用处理流程，支持多 DEX、字节码混淆、Java 方法 native 转换、ABI 自动识别、资源保留与调试签名验证。
+- 桌面文件选择和拖放支持 APK，新增 Android NDK、DEX 工具和处理模式配置。
+- 新增本地 Android 依赖安装脚本和 APK 回归脚本。
+- 默认在 Application.onCreate 注入当前签名证书 SHA-256 检查，支持默认和自定义 Application，签名后再次核对实际证书摘要。
+- 默认混淆资源文件路径，同步更新 resources.arsc 和 DEX 中的字面路径，保留资源 ID、逻辑名称与 .9.png 后缀。
+- Android 模块同时进入标准 lib/ABI 目录，通过系统 ClassLoader 加载，保留 16 KB ZIP 与 ELF 对齐。
+- 运行时状态模板通过反射读取桌面诊断信息，兼容缺少 java.lang.management 的 Android 环境。
+
 ## 2.2.1
 
 - 桌面检查显示阶段进度与用时，支持取消、失败后重试。读取 JAR 时跳过普通资源内容，减小大包检查的内存占用。

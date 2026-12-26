@@ -79,7 +79,15 @@ if strict and any_skip:
 
 解释器逐调用认证解密，返回或失败时擦除解密后的缓冲区、栈和局部槽。每个库独立生成 opcode、密钥和方法布局。Zig 编译使用 `build-lib -dynamic -O ReleaseSafe -fPIC -fstrip`。内置 `build.zig` 应在编译器输出的模块目录内与 `module.zig` 一起使用。
 
-支持 Windows GNU、Linux GNU、Linux musl 和 macOS，每个平台均提供 `x86_64` 和 `aarch64` triple。Linux 运行时以标准 musl 加载器路径为默认判断依据，可用 `-Djnz.linux.abi=gnu` 或 `musl` 显式选择。
+支持 Windows GNU、Linux GNU、Linux musl 和 macOS，每个平台均提供 `x86_64` 和 `aarch64` triple。另提供 Android 的 `aarch64-linux-android`、`arm-linux-androideabi`、`x86_64-linux-android` 和 `x86-linux-android`。Android 通过本地 NDK 链接 Bionic libc，ELF 最大页面与公共页面参数均为 16384。Linux 运行时以标准 musl 加载器路径为默认判断依据，可用 `-Djnz.linux.abi=gnu` 或 `musl` 显式选择。
+
+APK 入口读取二进制 XML 中的包名与最低 SDK，对每个根目录 `classes*.dex` 运行 dex2jar，合并类后执行现有字节码和 native 流程。自定义字符串引导调用在写入 D8 前降为静态解码调用。D8 根据原最低 SDK 输出 DEX，资源原样重打包。生成的模块目录移动到 `assets/META-INF/jnz/`，Loader 提供对应资源查找路径。APK 使用模块校验，修改后的 DEX 不使用原 JAR 条目摘要。构建报告包含原 DEX 数、类数、目标列表、输出摘要、签名状态与未验证的设备执行状态。native 模式最低 SDK 为 26。
+
+Android SO 另以摘要命名存入标准 `lib/<ABI>/libjnz_<digest>.so`，Loader 校验该 ZIP 资源后使用 `System.loadLibrary`，避免依赖应用临时目录。APK 中未压缩 SO 的数据偏移对齐 16384，资源表对齐 4。签名器在 ZIP 整理完成后执行，输出由 apksig 再次验证，并将当前证书 SHA-256 与注入值比较。
+
+`apk-signature-check=signer` 在 Application.onCreate 之前注入证书比较。默认 Application 通过二进制 XML 字符串池和 resource map 更新为生成的类，自定义 Application 保留类名。运行时使用公共 Context/PackageManager API，API 28+ 获取当前 APK 签名者，较早版本使用 signatures 字段，当前只接受一个当前签名者。
+
+`apk-resources=rename` 仅改写资源表全局字符串池中实际对应 ZIP 文件的 res 路径，通过等长替换保持各块偏移不变，清除字符串池排序标志。条目名称同步更新，字节码中的完全相等字符串也随之替换，资源 ID 和键名不变。映射仅写入旁路报告。
 
 ### 模块资源
 

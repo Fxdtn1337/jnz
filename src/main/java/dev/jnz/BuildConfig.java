@@ -19,13 +19,16 @@ import java.util.Set;
 /** 按 Java properties 格式读取配置。文件内的相对路径以配置文件所在目录为基准。 */
 public final class BuildConfig {
     private static final Set<String> INSPECT_OPTIONS = names("input", "include", "exclude", "report", "strict",
-            "java-bridges", "transforms", "pre-obfuscation", "flow-profile", "bytecode-profile", "string-cipher", "main-class");
+            "java-bridges", "transforms", "pre-obfuscation", "flow-profile", "bytecode-profile", "string-cipher", "main-class",
+            "android-tools", "android-java", "android-api", "apk-mode", "work-dir");
     private static final Set<String> BUILD_OPTIONS = names("input", "include", "exclude", "report", "strict",
             "output", "targets", "shard-size", "module-size", "work-dir", "zig", "rustc", "vm-coverage",
             "vm-include", "jni-bridges", "transforms", "pre-obfuscation", "native-backend", "flow-profile", "bytecode-profile", "string-cipher",
             "loader-bytecode-profile", "loader-flow-profile", "loader-string-cipher",
-            "java-bridges", "loader-codec", "main-class", "native-output", "integrity");
-    private static final Set<String> PATH_OPTIONS = names("input", "output", "report", "work-dir", "rustc", "zig");
+            "java-bridges", "loader-codec", "main-class", "native-output", "integrity", "android-ndk", "android-api",
+            "android-tools", "android-java", "apk-mode", "apk-sign", "apk-signature-check", "apk-cert-sha256", "apk-resources");
+    private static final Set<String> PATH_OPTIONS = names("input", "output", "report", "work-dir", "rustc", "zig",
+            "android-ndk", "android-tools", "android-java");
 
     private BuildConfig() {}
 
@@ -73,7 +76,8 @@ public final class BuildConfig {
     static Set<String> optionsFor(String command) {
         switch (command) {
             case "verify": return names("input", "sha256");
-            case "obfuscate": return names("input", "output", "include", "exclude", "report", "transforms");
+            case "obfuscate": return names("input", "output", "include", "exclude", "report", "transforms", "work-dir",
+                    "android-tools", "android-java", "android-api", "apk-sign", "apk-signature-check", "apk-cert-sha256", "apk-resources");
             case "inspect": return INSPECT_OPTIONS;
             case "build":
             case "emit-rust": return BUILD_OPTIONS;
@@ -89,6 +93,17 @@ public final class BuildConfig {
 
     static void validateChoice(String name, String value) {
         switch (name) {
+            case "apk-mode": requireChoice(name, value, "both", "bytecode", "native"); break;
+            case "apk-sign": requireChoice(name, value, "debug", "unsigned"); break;
+            case "apk-signature-check": requireChoice(name, value, "signer", "off"); break;
+            case "apk-resources": requireChoice(name, value, "rename", "off"); break;
+            case "apk-cert-sha256":
+                if (!value.matches("[0-9a-fA-F]{64}")) throw new IllegalArgumentException("apk-cert-sha256 需要 64 位十六进制证书摘要");
+                break;
+            case "android-api":
+                try { int api = Integer.parseInt(value); if (api < 21 || api > 10000) throw new NumberFormatException(); }
+                catch (NumberFormatException e) { throw new IllegalArgumentException("android-api 需要不小于 21 的整数"); }
+                break;
             case "transforms": dev.jnz.frontend.transform.Transform.parse(value); break;
             case "native-backend": requireChoice(name, value, "rust", "zig"); break;
             case "native-output": requireChoice(name, value, "embedded", "direct", "external"); break;

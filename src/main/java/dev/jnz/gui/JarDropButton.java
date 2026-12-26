@@ -21,7 +21,7 @@ import static dev.jnz.gui.StudioStyle.*;
 /** 文件选择与拖放共用输入路径处理。 */
 final class JarDropButton extends JButton {
     JarDropButton(JButton browse, Consumer<File> accept, Consumer<String> notice) {
-        super("拖入 JAR 文件，或点击选择");
+        super("拖入 JAR / APK，或点击选择");
         setName("drop-jar");
         setPreferredSize(new Dimension(280, 78));
         setMinimumSize(new Dimension(200, 60));
@@ -42,12 +42,13 @@ final class JarDropButton extends JButton {
                     List<?> files = (List<?>) support.getTransferable().getTransferData(DataFlavor.javaFileListFlavor);
                     if (files.size() == 1 && files.get(0) instanceof File) {
                         File file = (File) files.get(0);
-                        if (file.isFile() && file.getName().toLowerCase(Locale.ROOT).endsWith(".jar")) {
+                        String name = file.getName().toLowerCase(Locale.ROOT);
+                        if (file.isFile() && (name.endsWith(".jar") || name.endsWith(".apk"))) {
                             accept.accept(file);
                             return true;
                         }
                     }
-                    notice.accept("请拖入一个 .jar 文件");
+                    notice.accept("请拖入一个 .jar 或 .apk 文件");
                 } catch (Exception error) {
                     notice.accept("无法读取拖入的文件 · " + error.getMessage());
                 }

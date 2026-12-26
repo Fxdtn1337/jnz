@@ -8,6 +8,7 @@ import java.util.zip.*;
 final class Archive {
     final Map<String, byte[]> entries = new LinkedHashMap<>();
     final Set<String> storedLibraries = new LinkedHashSet<>();
+    final Set<String> storedEntries = new LinkedHashSet<>();
     private final Map<String, String> comments = new HashMap<>();
     private Archive() {}
 
@@ -33,6 +34,7 @@ final class Archive {
                     while ((n = in.read(buffer)) != -1) bytes.write(buffer, 0, n);
                 }
                 if (!inspectOnly && entry.getComment() != null) archive.comments.put(name, entry.getComment());
+                if (!inspectOnly && entry.getMethod() == ZipEntry.STORED) archive.storedEntries.add(name);
                 archive.entries.put(name, bytes.toByteArray());
             }
         }
@@ -75,7 +77,7 @@ final class Archive {
                     // Boot 按偏移直接读取嵌套依赖，并用条目注释标记 requiresUnpack。
                     entry.setComment(comments.get(name));
                     byte[] data = entries.get(name);
-                    if (storedLibraries.contains(name) || (name.startsWith("BOOT-INF/lib/") && !entry.isDirectory())) {
+                    if (storedLibraries.contains(name) || storedEntries.contains(name) || (name.startsWith("BOOT-INF/lib/") && !entry.isDirectory())) {
                         CRC32 crc = new CRC32();
                         crc.update(data);
                         entry.setMethod(ZipEntry.STORED);
@@ -88,5 +90,41 @@ final class Archive {
                 }
             }
         });
+    }
+
+    /** APK 中的资源表按 4 字节对齐，原样存放的 SO 按 16 KB 对齐。 */
+    void writeApk(Path dest) throws IOException {
+        publish(dest, stream -> {
+            CountingOutput counter = new CountingOutput(stream);
+            try (ZipOutputStream zip = new ZipOutputStream(counter)) {
+                for (Map.Entry<String, byte[]> item : entries.entrySet()) {
+                    String name = item.getKey();
+                    byte[] data = item.getValue();
+                    ZipEntry entry = new ZipEntry(name);
+                    entry.setTime(315532800000L);
+                    if (storedLibraries.contains(name) || storedEntries.contains(name) || name.equals("resources.arsc")) {
+                        CRC32 crc = new CRC32(); crc.update(data);
+                        entry.setMethod(ZipEntry.STORED); entry.setSize(data.length); entry.setCrc(crc.getValue());
+                        int alignment = name.endsWith(".so") ? 16384 : 4;
+                        int pad = (int) ((alignment - (counter.count + 30 + name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length) % alignment) % alignment);
+                        if (pad > 0) {
+                            if (pad < 4) pad += alignment;
+                            byte[] extra = new byte[pad];
+                            extra[0] = 0x35; extra[1] = (byte) 0xd9;
+                            extra[2] = (byte) (pad - 4); extra[3] = (byte) ((pad - 4) >>> 8);
+                            entry.setExtra(extra);
+                        }
+                    }
+                    zip.putNextEntry(entry); zip.write(data); zip.closeEntry();
+                }
+            }
+        });
+    }
+
+    private static final class CountingOutput extends FilterOutputStream {
+        long count;
+        CountingOutput(OutputStream out) { super(out); }
+        @Override public void write(int b) throws IOException { out.write(b); count++; }
+        @Override public void write(byte[] b, int offset, int length) throws IOException { out.write(b, offset, length); count += length; }
     }
 }

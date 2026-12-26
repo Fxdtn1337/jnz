@@ -1,6 +1,6 @@
 const std = @import("std");
 
-// JNI function-table slots verified against the JDK headers. Targets are 64-bit.
+// JNI function-table slots verified against the JDK headers on 32-bit and 64-bit targets.
 pub const Env = *const [*]const ?*const anyopaque;
 pub const Ref = ?*anyopaque;
 pub const Method = extern struct { name: [*:0]const u8, signature: [*:0]const u8, function: *const anyopaque };
