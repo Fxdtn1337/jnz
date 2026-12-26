@@ -4,7 +4,7 @@
 
 喜欢不妨点个star
 
-扩展混淆来源于grunt混淆器[grunt](https://github.com/SpartanB312/Grunt)
+扩展混淆来源于[Grunt](https://github.com/SpartanB312/Grunt)混淆器
 
 部署前用目标 JDK 和平台跑一遍原包与转换包的回归，再核对构建报告中的跳过项、初始化器和 JVM 链接桥。
 
